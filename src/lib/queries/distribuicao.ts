@@ -468,6 +468,42 @@ export async function listarContasDoSocio(socioId: string): Promise<ContaBancari
   return (data ?? []) as ContaBancariaSocioRow[];
 }
 
+/** Prévia do recorte da Capa do sócio (30-nov-2026). */
+export interface RecorteCapaSocio {
+  /** Lançamentos do recorte que são deste sócio. */
+  qtd: number;
+  /** Soma dos valores desses lançamentos. */
+  total: number;
+  /** Competências ("YYYY-MM") desses lançamentos — com repetição. */
+  meses: string[];
+}
+
+/**
+ * Quantos dos lançamentos marcados (tagueados/selecionados) são do sócio e de
+ * que competências — para o modal da capa mostrar o mês que a capa vai usar e
+ * avisar quando o recorte não tem nada deste sócio. A capa usa a mesma regra
+ * no servidor (resolverCompetenciaCapaSocio).
+ */
+export async function resumirRecorteCapaSocio(socioId: string, ids: string[]): Promise<RecorteCapaSocio> {
+  if (!socioId || ids.length === 0) return { qtd: 0, total: 0, meses: [] };
+  const supabase = createClient();
+  const lotes = await emLotes(ids, async (lote) => {
+    const { data, error } = await supabase
+      .from("transacoes_socio")
+      .select("mes_referencia, valor")
+      .eq("socio_id", socioId)
+      .in("id", lote);
+    if (error) throw error;
+    return (data ?? []) as { mes_referencia: string | null; valor: number | string }[];
+  });
+  const linhas = lotes.flat();
+  return {
+    qtd: linhas.length,
+    total: linhas.reduce((s, l) => s + Math.abs(Number(l.valor) || 0), 0),
+    meses: linhas.map((l) => l.mes_referencia ?? "").filter(Boolean),
+  };
+}
+
 /**
  * Meses (YYYY-MM) com lançamento detalhado, do menor ao maior, incluindo o mês
  * corrente — mesma abordagem O(1) do Financeiro (duas queries min/max).

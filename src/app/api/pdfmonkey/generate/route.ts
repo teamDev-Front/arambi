@@ -31,6 +31,7 @@ import {
 import {
   buildCapaEmpresa, buildCapaSocio,
   buildRelatorioContabil, buildRelatorioSocios,
+  resolverCompetenciaCapaSocio,
 } from "@/lib/pdfmonkey/builders";
 import type {
   AnyPayload, ContabilObservacao, RelatorioSociosOverrides, ReportScope,
@@ -105,6 +106,10 @@ export async function POST(req: NextRequest) {
   const supabase = auth.supabase;
   const admin = createAdminClient();
 
+  // Competência efetiva da geração. Na Capa do sócio com recorte, sai dos
+  // lançamentos escolhidos (30-nov — capas antecipadas); nos demais, a do body.
+  let mesReferencia = body.mes_referencia;
+
   // 1) Monta o payload — usa o que veio no body se fornecido, senão chama o builder
   let payload: AnyPayload;
   try {
@@ -120,12 +125,16 @@ export async function POST(req: NextRequest) {
       });
     } else if (slug === "capa_socio") {
       // Recorte por tags da DL (ajuste 29-jul): aceita seleção manual ou ids
-      // dos filtros — mesmo contrato do restante dos escopos.
+      // dos filtros — mesmo contrato do restante dos escopos. Com recorte, vale
+      // qualquer competência e o mês da capa sai dos lançamentos (30-nov).
       const idsScope = body.scope?.scope_type === "por_selecao"
         ? body.scope.transacao_ids
         : body.scope?.filtros?.ids;
+      if (idsScope && idsScope.length > 0) {
+        mesReferencia = await resolverCompetenciaCapaSocio(supabase, body.socio_id!, idsScope, body.mes_referencia);
+      }
       payload = await buildCapaSocio(supabase, {
-        mesReferencia: body.mes_referencia,
+        mesReferencia,
         socioId: body.socio_id!,
         ids: idsScope,
         numeroCapa: body.numero_lote,
@@ -153,7 +162,7 @@ export async function POST(req: NextRequest) {
     .from("pdfmonkey_geracoes")
     .insert({
       template_slug: slug,
-      mes_referencia: body.mes_referencia,
+      mes_referencia: mesReferencia,
       socio_id: body.socio_id ?? null,
       pdfmonkey_document_id: null,
       status: "pending",
@@ -174,8 +183,8 @@ export async function POST(req: NextRequest) {
   try {
     const doc = await createDocument(slug, payload, {
       meta: {
-        _filename: `${slug}-${body.mes_referencia}${body.socio_id ? "-" + body.socio_id : ""}.pdf`,
-        slug, mes_referencia: body.mes_referencia, socio_id: body.socio_id ?? null,
+        _filename: `${slug}-${mesReferencia}${body.socio_id ? "-" + body.socio_id : ""}.pdf`,
+        slug, mes_referencia: mesReferencia, socio_id: body.socio_id ?? null,
       },
     });
 

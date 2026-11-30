@@ -12,6 +12,8 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { FORMA_PGTO_LABEL, type Database, type FormaPgto } from "@/types";
 import { formatDataCurta } from "@/lib/pdf/helpers";
 import { carregarPapeisDetalhado, ehOuDentroDe, type Papel } from "@/lib/plano/papeis";
+import { emLotes } from "@/lib/queries/lotes";
+import { competenciaDaCapaSocio } from "./capa-socio-recorte";
 import type {
   BancoTotalBox, CapaEmpresaPayload, CapaSocioPayload, ContabilObservacao,
   RelatorioContabilPayload, RelatorioSociosPayload,
@@ -552,7 +554,11 @@ export interface BuildCapaSocioArgs {
   mesReferencia: string;
   socioId: string;
   preparadoPor?: string;
-  /** Recorte por ids (lançamentos TAGUEADOS na tela DL — ajuste 29-jul). */
+  /**
+   * Recorte por ids (lançamentos TAGUEADOS/SELECIONADOS na tela DL — 29-jul).
+   * Com recorte, vale qualquer competência (30-nov); `mesReferencia` dá só o
+   * selo e o período — use resolverCompetenciaCapaSocio para obtê-lo.
+   */
   ids?: string[];
   /**
    * Número da capa no mês, informado no modal (ex.: "2º") — out-2026. O selo
@@ -563,6 +569,30 @@ export interface BuildCapaSocioArgs {
   mesReferenciaLabel?: string;
   /** Observações do modal (uma por linha → um item) — vão em `observacoes`. */
   observacoes?: ContabilObservacao[];
+}
+
+/**
+ * Competência da capa do sócio com recorte (30-nov-2026): sai dos próprios
+ * lançamentos marcados deste sócio — uma só competência → ela; várias → a mais
+ * recente (capa antecipada); nenhum lançamento do sócio no recorte → `padrao`.
+ * A rota usa o resultado no builder (selo e período) e no histórico.
+ */
+export async function resolverCompetenciaCapaSocio(
+  supabase: SupabaseClient<Database>,
+  socioId: string,
+  ids: string[],
+  padrao: string,
+): Promise<string> {
+  if (ids.length === 0) return padrao;
+  const lotes = await emLotes(ids, async (lote) => {
+    const { data, error } = await supabase
+      .from("transacoes_socio").select("mes_referencia")
+      .eq("socio_id", socioId)
+      .in("id", lote);
+    if (error) throw new Error(`Falha lendo a competência dos lançamentos da capa: ${error.message}`);
+    return (data ?? []).map((r) => r.mes_referencia);
+  });
+  return competenciaDaCapaSocio(lotes.flat(), padrao);
 }
 
 export async function buildCapaSocio(
@@ -582,21 +612,38 @@ export async function buildCapaSocio(
     .eq("ativa", true)
     .order("ordem");
 
-  let lancamentosQuery = supabase
-    .from("transacoes_socio")
-    .select(`
+  const CAMPOS_LANCAMENTO = `
       data, data_vencimento, data_vencimento_despesa,
       classificacao_pessoal, descricao, valor, conta_bancaria_socio_id,
       conta_bancaria_socio_nome,
       conta_bancaria:contas_bancarias_socio(id, banco, nome),
       classificacao:classificacao_pessoal(nome)
-    `)
-    .eq("socio_id", args.socioId)
-    .eq("mes_referencia", args.mesReferencia);
-  // Recorte por tags (ajuste 29-jul): a capa sai só com os lançamentos
-  // marcados na DL — a interseção com sócio+mês continua valendo.
-  if (args.ids && args.ids.length > 0) lancamentosQuery = lancamentosQuery.in("id", args.ids);
-  const { data: lancamentos } = await lancamentosQuery.order("data");
+    `;
+  // Recorte (tagueados/selecionados na DL — 29-jul): a capa sai só com os
+  // lançamentos marcados DESTE sócio, de QUALQUER competência (30-nov: capas
+  // de dezembro geradas ainda em novembro saíam zeradas, porque o recorte era
+  // cruzado com o mês corrente). Lotes de 150 ids: a seleção pode ser "todos
+  // do filtro". Sem recorte, o mês inteiro da competência, como sempre.
+  let lancamentos: unknown[] = [];
+  if (args.ids && args.ids.length > 0) {
+    const lotes = await emLotes(args.ids, async (lote) => {
+      const { data, error } = await supabase
+        .from("transacoes_socio").select(CAMPOS_LANCAMENTO)
+        .eq("socio_id", args.socioId)
+        .in("id", lote);
+      if (error) throw new Error(`Falha lendo os lançamentos da capa: ${error.message}`);
+      return data ?? [];
+    });
+    lancamentos = lotes.flat();
+  } else {
+    const { data, error } = await supabase
+      .from("transacoes_socio").select(CAMPOS_LANCAMENTO)
+      .eq("socio_id", args.socioId)
+      .eq("mes_referencia", args.mesReferencia)
+      .order("data");
+    if (error) throw new Error(`Falha lendo os lançamentos da capa: ${error.message}`);
+    lancamentos = data ?? [];
+  }
 
   type LancamentoSocio = {
     data: string;

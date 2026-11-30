@@ -377,7 +377,8 @@ function RegrasResgates({ canEdit }: { canEdit: boolean }) {
       )}
       {aplicada && (
         <>
-          <LinhaRegra titulo="Data do resgate" ajuda="O Sicredinvest Automático resgata no fim do dia do pagamento.">
+          <LinhaRegra titulo="Data do resgate"
+            ajuda="O Sicredinvest Automático resgata no fim do dia do pagamento. No dia útil anterior: se essa data já passou (pagamento lançado no próprio dia), o resgate sai no dia do pagamento — nunca com data passada.">
             <ParametroSelect chave={CONFIG_RESGATE.dataRegra} fallback="dia_util_anterior" canEdit={canEdit}
               rotuloSucesso="Data dos resgates atualizada"
               opcoes={[

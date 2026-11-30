@@ -26,8 +26,10 @@ const EXPLICACAO: Record<ComposicaoResgate["tipo"], string> = {
     "Resgate agrupado por DIA: soma os títulos do Sicredi que foram para o banco juntos e vencem " +
     "na mesma data. " +
     "Fica programado para o dia útil anterior ao vencimento — assim o dinheiro rende o máximo " +
-    "possível e o risco não se concentra num dia só. A exceção é quando o dia anterior cairia no " +
-    "mês passado: aí o resgate vai para o próprio dia do vencimento, para o mês fechar em zero.",
+    "possível e o risco não se concentra num dia só. Exceções: quando o dia anterior cairia no " +
+    "mês passado, o resgate vai para o próprio dia do vencimento, para o mês fechar em zero; e " +
+    "quando o pagamento é lançado no próprio dia (o dia anterior já passou), o resgate também " +
+    "sai no dia do pagamento — nunca com data passada.",
   fatura:
     "Resgate agrupado por FATURA do cartão: soma todos os lançamentos de Cartão de Crédito " +
     "do mês numa linha só, programada para o dia útil anterior ao vencimento da fatura.",

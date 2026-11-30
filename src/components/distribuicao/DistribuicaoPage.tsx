@@ -28,9 +28,10 @@ import {
   atualizarDetalhadoEmMassa, deletarDetalhadoEmMassa, obterResumoMensal, obterResumoMeses, obterGlobalEmpresaMes,
   listarRepassesDoMes, consolidarRepasse, desfazerRepasse, concluirRepasse, religarSyncDl,
   listarSocios, listarClassificacoesPessoais, listarContasDoSocio, listarContasAtivasSocios,
-  listarMesesDetalhado,
-  type TransacaoSocioRich, type GlobalEmpresaMes, type RepasseConsolidado,
+  listarMesesDetalhado, resumirRecorteCapaSocio,
+  type TransacaoSocioRich, type GlobalEmpresaMes, type RepasseConsolidado, type RecorteCapaSocio,
 } from "@/lib/queries/distribuicao";
+import { competenciaDaCapaSocio, competenciasDistintas } from "@/lib/pdfmonkey/capa-socio-recorte";
 import {
   desfazerCriacao, desfazerEdicao, desfazerExclusao, desfazerStatusEmMassa,
 } from "@/lib/queries/desfazer";
@@ -87,6 +88,16 @@ type FormState = {
 const mesCorrente = () => {
   const h = new Date();
   return `${h.getFullYear()}-${String(h.getMonth() + 1).padStart(2, "0")}`;
+};
+
+/**
+ * Hoje no fuso do navegador ("YYYY-MM-DD"). O toISOString() é UTC: depois das
+ * 21h de Brasília já dava o dia seguinte — e essa data vira a da transferência
+ * da DL e, desde a 0073, a do resgate automático dela (30-nov).
+ */
+const hojeLocal = () => {
+  const h = new Date();
+  return `${h.getFullYear()}-${String(h.getMonth() + 1).padStart(2, "0")}-${String(h.getDate()).padStart(2, "0")}`;
 };
 
 /** "2026-08" → "08/2026" (rótulo da competência na tabela). */
@@ -394,7 +405,7 @@ export function DistribuicaoPage() {
 
   // ---- modal Consolidar ----
   const [consolidarOpen, setConsolidarOpen] = useState(false);
-  const [consolidarData, setConsolidarData] = useState(new Date().toISOString().slice(0, 10));
+  const [consolidarData, setConsolidarData] = useState(hojeLocal);
   const [incluirTransferencia, setIncluirTransferencia] = useState(true);
   const [consolidando, setConsolidando] = useState(false);
 
@@ -402,6 +413,11 @@ export function DistribuicaoPage() {
   const [capaOpen, setCapaOpen] = useState(false);
   const [capaSocioId, setCapaSocioId] = useState("");
   const [capaSoTagueados, setCapaSoTagueados] = useState(false);
+  // Recorte pelos SELECIONADOS na tabela (30-nov), além dos tagueados.
+  const [capaSoSelecionados, setCapaSoSelecionados] = useState(false);
+  // Prévia do recorte: quantos são deste sócio e de que competências (30-nov).
+  const [capaResumo, setCapaResumo] = useState<RecorteCapaSocio | null>(null);
+  const [capaResumoCarregando, setCapaResumoCarregando] = useState(false);
   // Selo dourado (out-2026): número da capa no mês + mês de referência; vazios = automático.
   const [capaNumero, setCapaNumero] = useState("");
   const [capaMesLabel, setCapaMesLabel] = useState("");
@@ -887,30 +903,72 @@ export function DistribuicaoPage() {
 
   // ---- capa do repasse do sócio (PDFMonkey — ajuste 29-jul) ----
   // Responde "onde vou para gerar a capa do repasse do sócio?": direto daqui,
-  // com opção de recortar pelos lançamentos TAGUEADOS do dia.
+  // com opção de recortar pelos lançamentos TAGUEADOS do dia e/ou SELECIONADOS
+  // na tabela (30-nov). O recorte vale para QUALQUER competência — as capas de
+  // dezembro são geradas ainda em novembro — e o mês da capa sai dos próprios
+  // lançamentos (a mesma regra roda no servidor).
   function abrirCapa() {
     if (socios.length === 0) {
       toast.warning("Nenhum sócio cadastrado", "Cadastre os sócios para gerar a capa do repasse.");
       return;
     }
     setCapaSocioId((filterSocios.length === 1 ? filterSocios[0] : "") || socios[0]?.id || "");
+    // Como sempre: com tags, a capa parte dos tagueados. Sem tags, parte dos
+    // selecionados na tabela. As duas marcações podem ser somadas no modal.
     setCapaSoTagueados(tags.size > 0);
+    setCapaSoSelecionados(selectedIds.size > 0 && tags.size === 0);
     setCapaNumero("");
     setCapaMesLabel("");
     setCapaObs("");
     setCapaOpen(true);
   }
 
+  /** Ids do recorte da capa: tagueados e/ou selecionados (união, sem repetição). */
+  const idsRecorteCapa = useMemo(() => {
+    const ids = new Set<string>();
+    if (capaSoTagueados) tags.forEach((_, id) => ids.add(id));
+    if (capaSoSelecionados) selectedIds.forEach((id) => ids.add(id));
+    return Array.from(ids);
+  }, [capaSoTagueados, capaSoSelecionados, tags, selectedIds]);
+
+  useEffect(() => {
+    if (!capaOpen || !capaSocioId || idsRecorteCapa.length === 0) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- limpa a prévia quando não há recorte
+      setCapaResumo(null);
+      setCapaResumoCarregando(false);
+      return;
+    }
+    let cancelado = false;
+    setCapaResumoCarregando(true);
+    resumirRecorteCapaSocio(capaSocioId, idsRecorteCapa)
+      .then((r) => { if (!cancelado) setCapaResumo(r); })
+      .catch(() => { if (!cancelado) setCapaResumo(null); })   // sem prévia: o servidor decide o mês
+      .finally(() => { if (!cancelado) setCapaResumoCarregando(false); });
+    return () => { cancelado = true; };
+  }, [capaOpen, capaSocioId, idsRecorteCapa]);
+
+  /** Competência do mês completo (sem recorte): a do filtro ou a vigente. */
+  const mesCapaPadrao = mesFoco ?? mesCorrente();
+  /** Competência da capa: com recorte, a dos lançamentos escolhidos (prévia). */
+  const mesCapa = idsRecorteCapa.length > 0 && capaResumo
+    ? competenciaDaCapaSocio(capaResumo.meses, mesCapaPadrao)
+    : mesCapaPadrao;
+  const mesesRecorte = capaResumo ? competenciasDistintas(capaResumo.meses) : [];
+  /** Quantos lançamentos do recorte em cada competência (aviso de mistura). */
+  const qtdPorMesRecorte = (m: string) => capaResumo?.meses.filter((x) => x === m).length ?? 0;
+  const recorteSemNadaDoSocio = idsRecorteCapa.length > 0 && !capaResumoCarregando
+    && capaResumo !== null && capaResumo.qtd === 0;
+
   async function handleGerarCapa() {
     if (!capaSocioId) return;
     setCapaGerando(true);
     try {
-      const scope: ReportScope | undefined = capaSoTagueados && tags.size > 0
-        ? { scope_type: "por_selecao", transacao_ids: Array.from(tags.keys()) }
+      const scope: ReportScope | undefined = idsRecorteCapa.length > 0
+        ? { scope_type: "por_selecao", transacao_ids: idsRecorteCapa }
         : undefined;
       const res = await gerarPdfBloqueante({
         slug: "capa_socio",
-        mes_referencia: mesFoco ?? mesCorrente(),
+        mes_referencia: mesCapa,
         socio_id: capaSocioId,
         scope,
         numero_lote: capaNumero.trim() || undefined,
@@ -1187,7 +1245,7 @@ export function DistribuicaoPage() {
           <span title={motivoConsolidarBloqueado ?? "Cria o lançamento global no Financeiro a partir do detalhado marcado como A repassar"}>
             <Button
               size="sm"
-              onClick={() => setConsolidarOpen(true)}
+              onClick={() => { setConsolidarData(hojeLocal()); setConsolidarOpen(true); }}
               disabled={!!motivoConsolidarBloqueado}
             >
               <ArrowRightLeft size={14} />
@@ -2114,7 +2172,7 @@ export function DistribuicaoPage() {
         title="Capa do repasse do sócio" size="md" closeOnBackdrop={false}>
         <div className="p-6 space-y-4">
           <p className="text-sm text-stone-600">
-            Gera a capa em PDF (template do PDFMonkey) do repasse de <b>{mesFoco ?? mesCorrente()}</b> para o sócio escolhido —
+            Gera a capa em PDF (template do PDFMonkey) do repasse de <b>{mesHumano(mesCapa)}</b> para o sócio escolhido —
             a mesma capa da tela Relatórios, agora direto daqui.
           </p>
 
@@ -2124,8 +2182,62 @@ export function DistribuicaoPage() {
             ))}
           </Select>
 
+          <div className="space-y-2">
+            <label className={`flex items-start gap-2 text-sm ${tags.size > 0 ? "text-stone-700 cursor-pointer" : "text-stone-400"}`}>
+              <input
+                type="checkbox"
+                checked={capaSoTagueados && tags.size > 0}
+                disabled={tags.size === 0}
+                onChange={(e) => setCapaSoTagueados(e.target.checked)}
+                className="h-4 w-4 mt-0.5 rounded border-stone-300 accent-accent-500"
+              />
+              <span>Usar os lançamentos <b>tagueados do dia</b> ({tags.size})</span>
+            </label>
+            <label className={`flex items-start gap-2 text-sm ${selectedIds.size > 0 ? "text-stone-700 cursor-pointer" : "text-stone-400"}`}>
+              <input
+                type="checkbox"
+                checked={capaSoSelecionados && selectedIds.size > 0}
+                disabled={selectedIds.size === 0}
+                onChange={(e) => setCapaSoSelecionados(e.target.checked)}
+                className="h-4 w-4 mt-0.5 rounded border-stone-300 accent-accent-500"
+              />
+              <span>Usar os lançamentos <b>selecionados na tabela</b> ({selectedIds.size})</span>
+            </label>
+            <p className="text-xs text-stone-400">
+              {idsRecorteCapa.length > 0
+                ? "Entram na capa só os lançamentos marcados deste sócio, de qualquer competência — dá para gerar a capa do mês seguinte com antecedência."
+                : `Sem marcação, a capa sai com o mês completo de ${mesHumano(mesCapaPadrao)} (competência do filtro ou o mês vigente).`}
+            </p>
+            {idsRecorteCapa.length > 0 && (
+              capaResumoCarregando ? (
+                <p className="text-xs text-stone-500 inline-flex items-center gap-1.5">
+                  <Loader2 size={12} className="animate-spin" /> Conferindo os lançamentos marcados…
+                </p>
+              ) : recorteSemNadaDoSocio ? (
+                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
+                  Nenhum dos {idsRecorteCapa.length} lançamento{idsRecorteCapa.length === 1 ? "" : "s"} marcado{idsRecorteCapa.length === 1 ? "" : "s"} é
+                  deste sócio. Escolha outro sócio ou desmarque o recorte para sair o mês completo.
+                </p>
+              ) : capaResumo && mesesRecorte.length > 1 ? (
+                // Tags ficam guardadas até ela limpar: tag velha de outro mês
+                // entraria na capa sem ela perceber — por isso o destaque.
+                <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5">
+                  <b>Atenção: competências misturadas.</b> {capaResumo.qtd} lançamentos deste sócio ({formatCurrency(capaResumo.total)}):{" "}
+                  {mesesRecorte.map((m) => `${qtdPorMesRecorte(m)} de ${mesHumano(m)}`).join(", ")}.
+                  {" "}Todos entram na capa, que sai como <b>{mesHumano(mesCapa)}</b> (a mais recente). Se algum não
+                  deveria entrar, tire a tag ou a seleção dele antes de gerar.
+                </p>
+              ) : capaResumo ? (
+                <p className="text-xs text-stone-600 bg-stone-50 border border-stone-200 rounded-md px-2.5 py-1.5">
+                  <b>{capaResumo.qtd}</b> lançamento{capaResumo.qtd === 1 ? "" : "s"} deste sócio ({formatCurrency(capaResumo.total)})
+                  {mesesRecorte.length === 1 ? <> — competência <b>{mesHumano(mesesRecorte[0])}</b>.</> : "."}
+                </p>
+              ) : null
+            )}
+          </div>
+
           <SeloCapaFields
-            mesReferencia={mesFoco ?? mesCorrente()}
+            mesReferencia={mesCapa}
             numero={capaNumero}
             onNumeroChange={setCapaNumero}
             mes={capaMesLabel}
@@ -2134,26 +2246,10 @@ export function DistribuicaoPage() {
 
           <ObservacoesCapaField value={capaObs} onChange={setCapaObs} />
 
-          <label className={`flex items-start gap-2 text-sm ${tags.size > 0 ? "text-stone-700 cursor-pointer" : "text-stone-400"}`}>
-            <input
-              type="checkbox"
-              checked={capaSoTagueados && tags.size > 0}
-              disabled={tags.size === 0}
-              onChange={(e) => setCapaSoTagueados(e.target.checked)}
-              className="h-4 w-4 mt-0.5 rounded border-stone-300 accent-accent-500"
-            />
-            <span>
-              Usar somente os lançamentos <b>tagueados do dia</b> ({tags.size})
-              <span className="block text-xs text-stone-400">
-                Entram na capa apenas os tagueados deste sócio e desta competência.
-                {tags.size === 0 ? " Não há tags no momento — a capa sai com o mês completo." : ""}
-              </span>
-            </span>
-          </label>
-
           <div className="flex gap-3 justify-end pt-2">
             <Button variant="ghost" onClick={() => setCapaOpen(false)} disabled={capaGerando}>Cancelar</Button>
-            <Button onClick={handleGerarCapa} loading={capaGerando} disabled={capaGerando || !capaSocioId}>
+            <Button onClick={handleGerarCapa} loading={capaGerando}
+              disabled={capaGerando || !capaSocioId || capaResumoCarregando || recorteSemNadaDoSocio}>
               <FileText size={14} /> Gerar capa
             </Button>
           </div>
