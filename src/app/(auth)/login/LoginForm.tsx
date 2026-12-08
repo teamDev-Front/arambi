@@ -26,6 +26,7 @@ export function LoginForm({ motivo, next }: LoginFormProps) {
   const [password, setPassword] = useState("");
   const [novaSenha, setNovaSenha] = useState("");
   const [confirmacao, setConfirmacao] = useState("");
+  const [emailPedido, setEmailPedido] = useState("");
   const [showPw, setShowPw] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -79,6 +80,7 @@ export function LoginForm({ motivo, next }: LoginFormProps) {
         const j = await res.json().catch(() => ({}));
         throw new Error(j.error ?? "Não foi possível enviar o pedido agora.");
       }
+      setEmailPedido(email.trim().toLowerCase());
       setNovaSenha("");
       setConfirmacao("");
       setModo("pedido-enviado");
@@ -158,7 +160,8 @@ export function LoginForm({ motivo, next }: LoginFormProps) {
               </span>
               <h2 className="text-lg font-bold text-stone-800">Pedido enviado</h2>
               <p className="text-sm text-stone-600 leading-relaxed">
-                Assim que o administrador aprovar, você já pode entrar com a <b>nova senha</b>.
+                O pedido de <b>{emailPedido}</b> está com o administrador.
+                Assim que ele aprovar, você já pode entrar com a <b>nova senha</b>.
                 Se tiver pressa, avise o administrador.
               </p>
               <button

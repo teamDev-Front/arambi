@@ -1,7 +1,8 @@
 // POST /api/auth/solicitar-senha  { email, senha }
 // "Esqueceu sua senha?" da tela de login, SEM e-mail: vira um pedido que o
-// Super Admin aprova na tela Acessos. Resposta sempre genérica (202): não
-// revela quem tem acesso. A senha pedida é guardada cifrada até a decisão.
+// Super Admin aprova na tela Acessos. A senha pedida é guardada cifrada até a
+// decisão. Só responde sucesso quando o pedido existe de fato no banco (08-dez:
+// a resposta genérica "Pedido enviado" escondia e-mail digitado errado).
 
 import { NextResponse, type NextRequest } from "next/server";
 import { z } from "zod";
@@ -29,34 +30,47 @@ export async function POST(req: NextRequest) {
   const { email, senha } = parsed.data;
 
   const admin = createAdminClient();
-  const { data: perfil } = await admin
+  const { data: perfil, error: erroPerfil } = await admin
     .from("users").select("id, full_name, ativo").eq("email", email).maybeSingle();
 
-  if (perfil?.ativo) {
-    const { data: ultimo } = await admin
-      .from("solicitacoes_senha").select("criado_em")
-      .eq("user_id", perfil.id).eq("status", "pendente").maybeSingle();
-    const recente = ultimo && Date.now() - new Date(ultimo.criado_em).getTime() < INTERVALO_MS;
-    if (!recente) {
-      await cancelarPedidosPendentes(admin, perfil.id);
-      const { error } = await admin.from("solicitacoes_senha").insert({
-        user_id: perfil.id,
-        senha_cifrada: cifrar(senha),
-        ip: ipDaRequisicao(req),
-        user_agent: req.headers.get("user-agent")?.slice(0, 300) ?? null,
-      });
-      if (error) {
-        console.error("[solicitar-senha]", error.message);
-      } else {
-        await registrarLog({
-          tipo: "auth",
-          acao: "SENHA_PEDIDO",
-          descricao: `Pediu nova senha pela tela de login (${email}) — aguardando aprovação`,
-          usuario: { id: perfil.id, nome: perfil.full_name?.trim() || email },
-          req,
-        });
-      }
-    }
+  if (erroPerfil) {
+    console.error("[solicitar-senha] perfil:", erroPerfil.message);
+    return NextResponse.json({ error: "Não foi possível enviar o pedido agora. Tente de novo em instantes." }, { status: 500 });
   }
-  return NextResponse.json({ ok: true }, { status: 202 });
+  if (!perfil) {
+    return NextResponse.json({ error: `O e-mail ${email} não está cadastrado no AramBI. Confira se foi digitado certo.` }, { status: 404 });
+  }
+  if (!perfil.ativo) {
+    return NextResponse.json({ error: "Este acesso está bloqueado. Fale com o administrador do sistema." }, { status: 403 });
+  }
+
+  const { data: ultimo } = await admin
+    .from("solicitacoes_senha").select("criado_em")
+    .eq("user_id", perfil.id).eq("status", "pendente").maybeSingle();
+  const recente = ultimo && Date.now() - new Date(ultimo.criado_em).getTime() < INTERVALO_MS;
+  if (recente) {
+    // Pedido do último minuto já está na fila do administrador: é sucesso de verdade.
+    return NextResponse.json({ ok: true, email }, { status: 201 });
+  }
+
+  await cancelarPedidosPendentes(admin, perfil.id);
+  const { error } = await admin.from("solicitacoes_senha").insert({
+    user_id: perfil.id,
+    senha_cifrada: cifrar(senha),
+    ip: ipDaRequisicao(req),
+    user_agent: req.headers.get("user-agent")?.slice(0, 300) ?? null,
+  });
+  if (error) {
+    console.error("[solicitar-senha]", error.message);
+    return NextResponse.json({ error: "Não foi possível enviar o pedido agora. Tente de novo em instantes." }, { status: 500 });
+  }
+
+  await registrarLog({
+    tipo: "auth",
+    acao: "SENHA_PEDIDO",
+    descricao: `Pediu nova senha pela tela de login (${email}) — aguardando aprovação`,
+    usuario: { id: perfil.id, nome: perfil.full_name?.trim() || email },
+    req,
+  });
+  return NextResponse.json({ ok: true, email }, { status: 201 });
 }
