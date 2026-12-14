@@ -21,7 +21,8 @@ import { usePermissoes } from "@/components/acessos/PermissoesProvider";
 import { cn } from "@/lib/utils/cn";
 import { formatDateTime } from "@/lib/utils/format";
 import { MODULOS, MODULO_POR_KEY, type ModuloKey } from "@/lib/acessos/modulos";
-import { NIVEL_GERAL_LABEL, recusaGestao, type NivelGeral } from "@/lib/acessos/permissoes";
+import { NIVEL_GERAL_LABEL, ehSuperAdmin, recusaGestao, type NivelGeral } from "@/lib/acessos/permissoes";
+import { ColaboradoresTab } from "@/components/configuracoes/ColaboradoresTab";
 import {
   STATUS_ACESSO_LABEL, type AcaoAcesso, type AcessoPayload, type ListaAcessos, type PedidoSenha,
   type StatusAcesso, type UsuarioAcesso,
@@ -94,7 +95,52 @@ type Confirmacao =
   | { tipo: "recusar"; pedido: PedidoSenha };
 type ModalForm = { usuario: UsuarioAcesso | null; liberarAoSalvar?: boolean };
 
+/**
+ * Acessos (0058) + Colaboradores do portal (docx 11.12, item 1.3): saiu de
+ * Configurações e fica aqui, só para o Super Admin (senha SUPERADM). Para os
+ * demais a tela é a de sempre, sem abas.
+ */
 export function AcessosPage() {
+  const { acesso } = usePermissoes();
+  const superAdmin = ehSuperAdmin(acesso);
+  const [aba, setAba] = useState<"usuarios" | "colaboradores">("usuarios");
+  if (!superAdmin) return <UsuariosAcessos />;
+  return (
+    <div className="space-y-4">
+      <div className="flex gap-1 border-b border-stone-200">
+        {([
+          { id: "usuarios", label: "Usuários do sistema", icon: Users },
+          { id: "colaboradores", label: "Colaboradores (portal)", icon: UserCheck },
+        ] as const).map(({ id, label, icon: Icon }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setAba(id)}
+            className={cn(
+              "flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 -mb-px transition-colors",
+              aba === id ? "border-accent-500 text-accent-700" : "border-transparent text-stone-500 hover:text-stone-700",
+            )}
+          >
+            <Icon size={15} /> {label}
+          </button>
+        ))}
+      </div>
+      {aba === "usuarios" ? <UsuariosAcessos /> : (
+        <div className="space-y-4">
+          <div>
+            <h1 className="text-xl font-bold text-[#0f1f1c]">Colaboradores</h1>
+            <p className="text-sm text-stone-500 max-w-2xl">
+              Funcionários que entram no Portal do Colaborador só com o CPF. Gerenciado apenas pelo Super Admin.
+            </p>
+          </div>
+          <ColaboradoresTab canEdit />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function UsuariosAcessos() {
   const toast = useToast();
   const router = useRouter();
   const { acesso, podeEditar } = usePermissoes();

@@ -33,6 +33,11 @@ interface Props {
   filtros: ListarTransacoesFiltros;
   /** Ids selecionados manualmente (usados em por_selecao). */
   transacaoIds: string[];
+  /**
+   * Ids TAGUEADOS na tela (13-dez, docx 11.12 item 1.4 — igual à capa da DL):
+   * tagueados e/ou selecionados entram de qualquer competência.
+   */
+  tagIds?: string[];
   /** Mês de competência sugerido para a capa (YYYY-MM). */
   mesReferenciaDefault: string;
 }
@@ -127,10 +132,32 @@ function GrupoMarcavel({
   );
 }
 
+const MES_CURTO = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+const rotuloMes = (ym: string) => (ym.length === 7 ? `${MES_CURTO[Number(ym.slice(5, 7)) - 1]}/${ym.slice(0, 4)}` : ym);
+
 export function RelatorioEscopoModal({
-  open, onClose, scopeType, filtros, transacaoIds, mesReferenciaDefault,
+  open, onClose, scopeType: scopeTypeTela, filtros, transacaoIds: selecionadosIds, mesReferenciaDefault, tagIds = [],
 }: Props) {
   const toast = useToast();
+  // Recorte (13-dez): tagueados e/ou selecionados, de qualquer competência — o
+  // mesmo da capa do sócio na DL. Nenhum dos dois = pelos filtros da tela.
+  const [usarTags, setUsarTags] = useState(false);
+  const [usarSelecao, setUsarSelecao] = useState(false);
+  // A tela-mãe monta listas novas a cada render: o recorte se apoia no CONTEÚDO
+  // (chaves), senão o resumo seria recarregado sem parar.
+  const tagKey = tagIds.join("|");
+  const selKey = selecionadosIds.join("|");
+  const idsMarcados = useMemo(() => {
+    const ids = new Set<string>();
+    if (usarTags) tagIds.forEach((id) => ids.add(id));
+    if (usarSelecao) selecionadosIds.forEach((id) => ids.add(id));
+    return Array.from(ids);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [usarTags, usarSelecao, tagKey, selKey]);
+  const porMarcados = usarTags || usarSelecao;
+  const scopeType: "por_filtros" | "por_selecao" = porMarcados ? "por_selecao" : (scopeTypeTela === "por_selecao" ? "por_selecao" : "por_filtros");
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const transacaoIds = useMemo(() => (porMarcados ? idsMarcados : selecionadosIds), [porMarcados, idsMarcados, selKey]);
   const [resumo, setResumo] = useState<ResumoEscopo | null>(null);
   const [loadingResumo, setLoadingResumo] = useState(false);
   const [erroResumo, setErroResumo] = useState<string | null>(null);
@@ -146,12 +173,16 @@ export function RelatorioEscopoModal({
   const [gerando, setGerando] = useState(false);
   const [resultado, setResultado] = useState<{ status: string; url: string | null } | null>(null);
 
+  // Filtros pelo CONTEÚDO: um objeto novo com os mesmos filtros não recarrega.
+  const filtrosKey = JSON.stringify(filtros ?? {});
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const filtrosEstaveis = useMemo(() => filtros, [filtrosKey]);
   const carregarResumo = useCallback(async () => {
     setLoadingResumo(true);
     setErroResumo(null);
     try {
       const r = await resumirEscopoTransacoes(
-        scopeType === "por_selecao" ? { transacaoIds } : { filtros },
+        scopeType === "por_selecao" ? { transacaoIds } : { filtros: filtrosEstaveis },
       );
       setResumo(r);
     } catch (e) {
@@ -160,9 +191,10 @@ export function RelatorioEscopoModal({
     } finally {
       setLoadingResumo(false);
     }
-  }, [scopeType, transacaoIds, filtros]);
+  }, [scopeType, transacaoIds, filtrosEstaveis]);
 
-  // Recarrega o resumo e reseta o estado sempre que o modal abre (sincronização legítima).
+  // Reseta o estado sempre que o modal abre. Como na DL: com tags, parte dos
+  // tagueados; sem tags, dos selecionados na tabela; sem nada, dos filtros.
   useEffect(() => {
     if (!open) return;
     /* eslint-disable react-hooks/set-state-in-effect */
@@ -172,10 +204,30 @@ export function RelatorioEscopoModal({
     setMesRefLabel("");
     setObservacoes("");
     setDesmarcados(NADA_DESMARCADO);
+    setUsarTags(tagIds.length > 0);
+    setUsarSelecao(selecionadosIds.length > 0 && tagIds.length === 0);
     /* eslint-enable react-hooks/set-state-in-effect */
-    carregarResumo();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  // Recarrega o resumo quando abre e quando o recorte muda.
+  useEffect(() => {
+    if (!open) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    carregarResumo();
+  }, [open, carregarResumo]);
+
+  // Competências do recorte marcado: a capa sai no mês dos lançamentos (o mais
+  // recente se houver mais de um), como na DL; o campo continua editável.
+  const mesesRecorte = useMemo(() => {
+    if (!porMarcados || !resumo) return [] as string[];
+    return Array.from(new Set(resumo.linhas.map((l) => l.mes).filter(Boolean))).sort();
+  }, [porMarcados, resumo]);
+  useEffect(() => {
+    if (!open || !porMarcados || mesesRecorte.length === 0) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setCompetencia(mesesRecorte[mesesRecorte.length - 1]);
+  }, [open, porMarcados, mesesRecorte]);
 
   // Opções de cada grupo, com quantos lançamentos do recorte caem nelas.
   const opcoes = useMemo<Record<Grupo, Opcao[]> | null>(() => {
@@ -285,6 +337,9 @@ export function RelatorioEscopoModal({
         tipo_despesa: filtros.tipoDespesa,
         forma_pgto: filtros.formaPgto,
         somente_negativos: filtros.somenteNegativos,
+        // Filtro "Documentos" (anexos — 0075): sem isto a capa trazia o mês
+        // inteiro enquanto o modal mostrava só os filtrados (revisão 13-dez).
+        documento: filtros.documento,
         data_de: filtros.dataDe,
         data_ate: filtros.dataAte,
         emissao_de: filtros.emissaoDe,
@@ -340,6 +395,36 @@ export function RelatorioEscopoModal({
   return (
     <Modal open={open} onClose={onClose} title="Gerar relatório" size="lg" closeOnBackdrop={false}>
       <div className="p-6 space-y-5">
+        {/* Recorte: tagueados e/ou selecionados, de qualquer competência (13-dez) */}
+        {(tagIds.length > 0 || selecionadosIds.length > 0) && (
+          <div className="rounded-xl border border-stone-200 p-3 space-y-2">
+            <p className="text-[10px] uppercase tracking-wide text-stone-400">Lançamentos da capa / relatório</p>
+            <div className="flex flex-wrap gap-x-5 gap-y-1.5">
+              <label className={`flex items-center gap-2 text-sm ${tagIds.length ? "cursor-pointer text-stone-800" : "text-stone-300"}`}>
+                <input type="checkbox" checked={usarTags} disabled={tagIds.length === 0}
+                  onChange={(e) => setUsarTags(e.target.checked)} className="accent-accent-500" />
+                Tagueados ({tagIds.length})
+              </label>
+              <label className={`flex items-center gap-2 text-sm ${selecionadosIds.length ? "cursor-pointer text-stone-800" : "text-stone-300"}`}>
+                <input type="checkbox" checked={usarSelecao} disabled={selecionadosIds.length === 0}
+                  onChange={(e) => setUsarSelecao(e.target.checked)} className="accent-accent-500" />
+                Selecionados na tabela ({selecionadosIds.length})
+              </label>
+            </div>
+            <p className="text-[11px] text-stone-500">
+              {porMarcados
+                ? `${idsMarcados.length} lançamento${idsMarcados.length === 1 ? "" : "s"}, de qualquer competência (os filtros da tela não se aplicam).`
+                : "Nenhum marcado: vale o recorte dos filtros da tela."}
+            </p>
+            {porMarcados && mesesRecorte.length > 1 && (
+              <p className="text-[11px] text-amber-700 bg-amber-50 rounded-lg px-2.5 py-1.5">
+                Atenção: competências misturadas ({mesesRecorte.map(rotuloMes).join(", ")}). A capa sai como{" "}
+                {rotuloMes(mesesRecorte[mesesRecorte.length - 1])} — ajuste o campo Competência se precisar.
+              </p>
+            )}
+          </div>
+        )}
+
         {/* Tipo de escopo */}
         <div className="flex items-center gap-2">
           {scopeType === "por_selecao" ? (
@@ -349,7 +434,7 @@ export function RelatorioEscopoModal({
           )}
           <span className="text-xs text-stone-500">
             {scopeType === "por_selecao"
-              ? "O relatório incluirá somente os lançamentos marcados."
+              ? (porMarcados ? "O relatório incluirá somente os lançamentos tagueados/selecionados." : "O relatório incluirá somente os lançamentos marcados.")
               : "O relatório incluirá os lançamentos que correspondem aos filtros da tela."}
           </span>
         </div>

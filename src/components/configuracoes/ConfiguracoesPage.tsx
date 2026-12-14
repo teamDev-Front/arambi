@@ -1,18 +1,16 @@
 "use client";
 import { useState } from "react";
-import { ListTree, Palette, Users, Zap } from "lucide-react";
+import { ListTree, Palette, Zap } from "lucide-react";
 import { useModulo } from "@/components/acessos/PermissoesProvider";
 import { PlanoContasTab } from "./PlanoContasTab";
 import { StatusCoresTab } from "./StatusCoresTab";
-import { ColaboradoresTab } from "./ColaboradoresTab";
 import { AutomacoesTab } from "./AutomacoesTab";
 
-type Aba = "plano" | "status" | "colaboradores" | "automacoes";
+type Aba = "plano" | "status" | "automacoes";
 
 const ABAS: { id: Aba; label: string; icon: typeof ListTree }[] = [
   { id: "plano", label: "Plano de Contas", icon: ListTree },
   { id: "status", label: "Status & Cores", icon: Palette },
-  { id: "colaboradores", label: "Colaboradores", icon: Users },
   { id: "automacoes", label: "Automações", icon: Zap },
 ];
 
@@ -25,7 +23,7 @@ export function ConfiguracoesPage() {
       <div>
         <h1 className="text-xl font-bold text-[#0f1f1c]">Configurações</h1>
         <p className="text-sm text-stone-500">
-          Gerencie o plano de contas, os status dos lançamentos, suas cores e os colaboradores do portal. Alterações valem para todo o sistema.
+          Gerencie o plano de contas, os status dos lançamentos, suas cores e as automações. Alterações valem para todo o sistema. Os colaboradores do portal ficam em Acessos (Super Admin).
         </p>
       </div>
 
@@ -48,7 +46,6 @@ export function ConfiguracoesPage() {
 
       {aba === "plano" && <PlanoContasTab canEdit={canEdit} />}
       {aba === "status" && <StatusCoresTab canEdit={canEdit} />}
-      {aba === "colaboradores" && <ColaboradoresTab canEdit={canEdit} />}
       {aba === "automacoes" && <AutomacoesTab canEdit={canEdit} />}
     </div>
   );

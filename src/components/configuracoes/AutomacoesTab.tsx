@@ -3,11 +3,15 @@ import { useEffect, useState } from "react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useToast } from "@/components/ui/Toast";
-import { Landmark, Loader2, SlidersHorizontal, Users } from "lucide-react";
+import { CopyPlus, Landmark, ListChecks, Loader2, SlidersHorizontal, Users } from "lucide-react";
+import { Button } from "@/components/ui/Button";
+import { EspelharAnoModal } from "@/components/provisionamento/EspelharAnoModal";
+import { listarAnosDisponiveis } from "@/lib/queries/provisionamento";
+import { usePermissoes } from "@/components/acessos/PermissoesProvider";
 import {
   obterConfigApp, obterConfigAppSeExistir, salvarConfigApp, CONFIG_RESGATES_SICREDI,
   CONFIG_LIMITE_DV, CONFIG_FATURA_CARTAO_DIA, CONFIG_RESGATE_CONTA_ORIGEM, CONFIG_RESGATE, CONFIG_DL_CONTA_ORIGEM,
-  CONFIG_DV_CONTA,
+  CONFIG_DV_CONTA, CONFIG_DL_RESGATE, CONFIG_ORIGEM_ROTULOS, ROTULOS_ORIGEM_PADRAO,
 } from "@/lib/queries/configuracoes";
 import { listarContasEmpresa } from "@/lib/queries/bancos";
 import type { ContaBancariaEmpresaRow } from "@/types";
@@ -116,8 +120,12 @@ export function AutomacoesTab({ canEdit }: { canEdit: boolean }) {
           <RegrasResgates canEdit={canEdit} />
         </CardContent>
       </Card>
-      {/* Distribuição de Lucros (Adri, 30-out — migration 0069) */}
+      {/* Textos das opções da Origem do recurso (docx 11.12, item 1.7 — 0074) */}
+      <TextosOrigemRecurso canEdit={canEdit} />
+      {/* Distribuição de Lucros (Adri, 30-out — 0069; resgate da DL — 0074) */}
       <ContaOrigemDL canEdit={canEdit} />
+      {/* Espelhar ano: saiu do Provisionamento Anual (vídeo da Adri, 11.12) */}
+      <EspelharAnoConfig canEdit={canEdit} />
       {/* Parâmetros numéricos (RF 31-jul) — limite de DV e vencimento da fatura */}
       <Card>
         <CardHeader>
@@ -387,12 +395,12 @@ function RegrasResgates({ canEdit }: { canEdit: boolean }) {
               ]} />
           </LinhaRegra>
           <LinhaRegra titulo="Resgates do mesmo dia"
-            ajuda="Por agendamento: cada leva de títulos que vai ao banco junta gera uma linha própria (como era na obra da sede).">
+            ajuda="Um por dia de agendamento: soma o que vai ao banco no mesmo dia; um resgate agendado antes para a mesma data fica em outra linha e não muda (desde 13/12). Por leva: cada leva de títulos que vai ao banco junta gera uma linha própria.">
             <ParametroSelect chave={CONFIG_RESGATE.agrupamento} fallback="agendamento" canEdit={canEdit}
               rotuloSucesso="Agrupamento dos resgates atualizado"
               opcoes={[
-                { value: "dia", label: "Um por dia (total do dia)" },
-                { value: "agendamento", label: "Um por agendamento" },
+                { value: "dia", label: "Um por dia de agendamento" },
+                { value: "agendamento", label: "Um por leva (cada envio ao banco)" },
               ]} />
           </LinhaRegra>
           <LinhaRegra titulo="Conta da programação mensal (Provisionados)"
@@ -446,9 +454,21 @@ function ContaOrigemDL({ canEdit }: { canEdit: boolean }) {
       .catch(() => setAplicada(false));
   }, []);
 
+  const [resgateDL, setResgateDL] = useState<boolean | null>(null);
+  useEffect(() => {
+    obterConfigAppSeExistir(CONFIG_DL_RESGATE.gera)
+      .then((v) => setResgateDL(v !== null))
+      .catch(() => setResgateDL(false));
+  }, []);
+
   const opcoes = [
     { value: "", label: "CORA (como era até out/2026)" },
     ...contas.filter((c) => c.ativa && c.tipo === "corrente")
+      .map((c) => ({ value: c.id, label: rotuloConta(c) })),
+  ];
+  const contasResgateDL = [
+    { value: "", label: "Conta da programação mensal (padrão)" },
+    ...contas.filter((c) => c.ativa && c.tipo === "investimento")
       .map((c) => ({ value: c.id, label: rotuloConta(c) })),
   ];
 
@@ -473,6 +493,39 @@ function ContaOrigemDL({ canEdit }: { canEdit: boolean }) {
             <ParametroSelect chave={CONFIG_DL_CONTA_ORIGEM} fallback="" canEdit={canEdit}
               rotuloSucesso="Conta de origem da Distribuição de Lucros atualizada" opcoes={opcoes} />
           </LinhaRegra>
+        )}
+        {aplicada && resgateDL === false && (
+          <p className="text-xs text-amber-700">As opções do resgate da DL aparecem depois que a migration 0074 for aplicada no banco.</p>
+        )}
+        {aplicada && resgateDL && (
+          <div className="border-t border-stone-100 pt-4 space-y-4">
+            <div className="text-sm text-stone-600 space-y-1">
+              <p><b className="text-stone-800">Resgate do repasse</b></p>
+              <p className="text-xs leading-relaxed">
+                Quando a transferência do repasse sai da corrente Sicredi. Vale para os repasses consolidados a partir da mudança.
+              </p>
+            </div>
+            <LinhaRegra titulo="Gera resgate"
+              ajuda="Ligado, o repasse gera o resgate (entrada na corrente + saída da conta abaixo), somando no resgate do dia. Desligado, a perna nasce &quot;já coberta&quot;: use quando lançar o resgate à mão.">
+              <ParametroChave chave={CONFIG_DL_RESGATE.gera} canEdit={canEdit}
+                rotuloSucesso={(on) => on ? "Repasse da DL volta a gerar resgate" : "Repasse da DL não gera mais resgate"} />
+            </LinhaRegra>
+            <LinhaRegra titulo="Conta do resgate"
+              ajuda="De qual conta de investimento sai o resgate do repasse.">
+              <ParametroSelect chave={CONFIG_DL_RESGATE.conta} fallback="" canEdit={canEdit}
+                rotuloSucesso="Conta do resgate da DL atualizada" opcoes={contasResgateDL} />
+            </LinhaRegra>
+            <LinhaRegra titulo="Data do resgate"
+              ajuda="No mesmo dia da transferência ou no dia útil anterior. O resgate nunca nasce com data passada.">
+              <ParametroSelect chave={CONFIG_DL_RESGATE.dataRegra} fallback="" canEdit={canEdit}
+                rotuloSucesso="Data do resgate da DL atualizada"
+                opcoes={[
+                  { value: "", label: "Igual aos demais resgates" },
+                  { value: "mesmo_dia", label: "No dia da transferência" },
+                  { value: "dia_util_anterior", label: "No dia útil anterior" },
+                ]} />
+            </LinhaRegra>
+          </div>
         )}
       </CardContent>
     </Card>
@@ -520,6 +573,104 @@ function ContaDV({ canEdit }: { canEdit: boolean }) {
           opcoes={opcoes} />
       )}
     </div>
+  );
+}
+
+/**
+ * Textos das opções da Origem do recurso (0074, docx 11.12 item 1.7). O nome da
+ * conta continua vindo do apelido em Bancos (vale no sistema inteiro); aqui só a
+ * descrição depois dele. Vazio = texto padrão.
+ */
+function TextosOrigemRecurso({ canEdit }: { canEdit: boolean }) {
+  const [aplicada, setAplicada] = useState<boolean | null>(null);
+  useEffect(() => {
+    obterConfigAppSeExistir(CONFIG_ORIGEM_ROTULOS.geraPadrao)
+      .then((v) => setAplicada(v !== null))
+      .catch(() => setAplicada(false));
+  }, []);
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Origem do recurso — textos das opções</CardTitle>
+        <ListChecks size={16} className="text-stone-400" />
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <p className="text-xs text-stone-500 leading-relaxed">
+          As opções aparecem como <b>nome da conta — descrição</b>. O nome vem do cadastro em Bancos; aqui vocês
+          ajustam a descrição. Campo vazio = texto padrão (mostrado em cinza).
+        </p>
+        {aplicada === null && <Loader2 size={16} className="animate-spin text-stone-400" />}
+        {aplicada === false && (
+          <p className="text-xs text-amber-700">Disponível depois que a migration 0074 for aplicada no banco.</p>
+        )}
+        {aplicada && (
+          <>
+            <LinhaRegra titulo="Conta padrão" ajuda="Gera o resgate na conta padrão dos resgates.">
+              <ParametroTexto chave={CONFIG_ORIGEM_ROTULOS.geraPadrao} canEdit={canEdit}
+                placeholder={ROTULOS_ORIGEM_PADRAO.geraPadrao} rotuloSucesso="Texto da conta padrão atualizado" />
+            </LinhaRegra>
+            <LinhaRegra titulo="Outras contas" ajuda="Gera o resgate na conta escolhida.">
+              <ParametroTexto chave={CONFIG_ORIGEM_ROTULOS.geraConta} canEdit={canEdit}
+                placeholder={ROTULOS_ORIGEM_PADRAO.geraConta} rotuloSucesso="Texto das outras contas atualizado" />
+            </LinhaRegra>
+            <LinhaRegra titulo="Já coberto" ajuda="Não gera nada: o resgate foi lançado à parte (global).">
+              <ParametroTexto chave={CONFIG_ORIGEM_ROTULOS.coberto} canEdit={canEdit}
+                placeholder={ROTULOS_ORIGEM_PADRAO.coberto} rotuloSucesso="Texto do já coberto atualizado" />
+            </LinhaRegra>
+            <LinhaRegra titulo="Saldo da própria conta" ajuda="Texto completo da opção (sem nome de conta).">
+              <ParametroTexto chave={CONFIG_ORIGEM_ROTULOS.saldo} canEdit={canEdit}
+                placeholder={ROTULOS_ORIGEM_PADRAO.saldo} rotuloSucesso="Texto do saldo da própria conta atualizado" />
+            </LinhaRegra>
+          </>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * "Espelhar ano" (17-ago) — saiu do Provisionamento Anual a pedido da Adri
+ * (vídeo de 11.12): o Provisionamento é para consultar; executar fica aqui.
+ */
+function EspelharAnoConfig({ canEdit: podeConfig }: { canEdit: boolean }) {
+  // Grava lançamentos no Financeiro: precisa editar Configurações E o Financeiro
+  // (o RLS de transacoes_empresa barraria de qualquer jeito — revisão de 13-dez).
+  const { podeEditar } = usePermissoes();
+  const canEdit = podeConfig && podeEditar("financeiro");
+  const [aberto, setAberto] = useState(false);
+  const [anos, setAnos] = useState<string[]>([]);
+  const anoCorrente = String(new Date().getFullYear());
+  useEffect(() => {
+    listarAnosDisponiveis().then(setAnos).catch(() => setAnos([anoCorrente]));
+  }, [anoCorrente]);
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Provisionamento Anual — Espelhar ano</CardTitle>
+        <CopyPlus size={16} className="text-stone-400" />
+      </CardHeader>
+      <CardContent className="space-y-3">
+        <p className="text-sm text-stone-600 leading-relaxed max-w-xl">
+          Copia as despesas fixas e periódicas de um ano para o seguinte, já provisionadas, sem lançar item por item.
+          Depois, para ajustar as descrições em lote, use no Financeiro: selecione os lançamentos e{" "}
+          <b>Alterar… → Descrição</b>.
+        </p>
+        <Button variant="outline" size="sm" onClick={() => setAberto(true)} disabled={!canEdit}
+          title={canEdit ? undefined : "Precisa poder editar Configurações e o Financeiro"}>
+          <CopyPlus size={14} /> Espelhar ano
+        </Button>
+        <EspelharAnoModal
+          open={aberto}
+          onClose={() => setAberto(false)}
+          anoOrigem={anos.includes(anoCorrente) ? anoCorrente : (anos[anos.length - 1] ?? anoCorrente)}
+          anos={anos.length ? anos : [anoCorrente]}
+          onConcluido={() => setAberto(false)}
+          podeEditarOverride={canEdit}
+        />
+      </CardContent>
+    </Card>
   );
 }
 

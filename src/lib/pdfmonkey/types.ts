@@ -322,6 +322,8 @@ export interface ReportScopeFiltros {
   forma_pgto?: string | string[];   // RF 31-jul
   /** "Apenas o lado que sai" (17-ago) — separa a saída do Invest do crédito no SICREDI. */
   somente_negativos?: boolean;
+  /** Anexos (0075): com documento / sem documento / pago sem comprovante. */
+  documento?: "com" | "sem" | "pago_sem_comprovante";
   data_de?: string;                 // "YYYY-MM-DD" (vencimento)
   data_ate?: string;                // "YYYY-MM-DD"
   emissao_de?: string;              // "YYYY-MM-DD" (emissão — 23-jul)

@@ -3,11 +3,13 @@
 // Automações, migration 0069) para os textos das telas. Regra central pedida
 // pela Adri em 30-out: trocou a conta lá, os textos acompanham. Sem a chave
 // (antes da 0069) ou vazia, vale o CORA, como era até out-2026.
+//
+// 13-dez-2026: sem cache entre telas. O cache do módulo nunca era renovado, então
+// o cabeçalho da DL continuava com a conta antiga até o F5 (lista do Humberley,
+// item 4). São duas consultas pequenas por abertura de tela.
 import { useEffect, useState } from "react";
 import { obterConfigApp, CONFIG_DL_CONTA_ORIGEM } from "@/lib/queries/configuracoes";
 import { listarContasEmpresa } from "@/lib/queries/bancos";
-
-let cache: Promise<string> | null = null;
 
 async function carregar(): Promise<string> {
   const [id, contas] = await Promise.all([obterConfigApp(CONFIG_DL_CONTA_ORIGEM, ""), listarContasEmpresa()]);
@@ -19,9 +21,10 @@ async function carregar(): Promise<string> {
 export function useContaOrigemDL(): string {
   const [nome, setNome] = useState("Cora");
   useEffect(() => {
-    cache ??= carregar().catch(() => { cache = null; return "Cora"; });
     let vivo = true;
-    cache.then((n) => { if (vivo) setNome(n); });
+    carregar()
+      .then((n) => { if (vivo) setNome(n); })
+      .catch(() => { /* fica o padrão */ });
     return () => { vivo = false; };
   }, []);
   return nome;

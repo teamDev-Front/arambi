@@ -14,7 +14,10 @@ import {
   Plus, Search, Edit2, Trash2, Loader2, HandCoins, CheckCheck,
   ArrowRightLeft, Undo2, CalendarCheck, CalendarDays, Users, Landmark, AlertTriangle, FilterX,
   Copy, Tag, X, FileDown, FileText, RefreshCw, Eye,
+  Paperclip,
 } from "lucide-react";
+import { AnexosLancamento } from "@/components/anexos/AnexosLancamento";
+import { suportaAnexos } from "@/lib/queries/anexos";
 import { gerarPdfBloqueante } from "@/lib/pdfmonkey/frontend";
 import type { ReportScope } from "@/lib/pdfmonkey/types";
 import { formatCurrency, formatDate } from "@/lib/utils/format";
@@ -27,7 +30,7 @@ import {
   listarDetalhado, criarDetalhado, atualizarDetalhado, deletarDetalhado,
   atualizarDetalhadoEmMassa, deletarDetalhadoEmMassa, obterResumoMensal, obterResumoMeses, obterGlobalEmpresaMes,
   listarRepassesDoMes, consolidarRepasse, desfazerRepasse, concluirRepasse, religarSyncDl,
-  listarSocios, listarClassificacoesPessoais, listarContasDoSocio, listarContasAtivasSocios,
+  listarSocios, listarClassificacoesPessoais, listarContasDoSocio, listarContasSociosParaFiltro,
   listarMesesDetalhado, resumirRecorteCapaSocio,
   type TransacaoSocioRich, type GlobalEmpresaMes, type RepasseConsolidado, type RecorteCapaSocio,
 } from "@/lib/queries/distribuicao";
@@ -399,6 +402,9 @@ export function DistribuicaoPage() {
   // ---- modal CRUD ----
   const [modalOpen, setModalOpen] = useState(false);
   const [editRow, setEditRow] = useState<TransacaoSocioRich | null>(null);
+  // Anexos (0075): a seção só aparece com a migration aplicada.
+  const [anexosOk, setAnexosOk] = useState(false);
+  useEffect(() => { suportaAnexos().then(setAnexosOk).catch(() => setAnexosOk(false)); }, []);
   const [form, setForm] = useState<FormState | null>(null);
   const guard = useUnsavedGuard(modalOpen, form, () => setModalOpen(false));
   const [saving, setSaving] = useState(false);
@@ -427,7 +433,8 @@ export function DistribuicaoPage() {
 
   // ---- lookups (uma vez) ----
   useEffect(() => {
-    Promise.all([listarSocios(), listarClassificacoesPessoais(), listarMesesDetalhado(), listarContasAtivasSocios()])
+    // Filtro de conta destino: ativas + inativas (marcadas) — docx 11.12, item 1.6.
+    Promise.all([listarSocios(), listarClassificacoesPessoais(), listarMesesDetalhado(), listarContasSociosParaFiltro()])
       .then(([s, c, m, ct]) => { setSocios(s); setClassifs(c); setMeses(m); setContasTodas(ct); })
       .catch((e: unknown) => toast.error("Erro carregando cadastros", (e as Error).message ?? String(e)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1337,17 +1344,20 @@ export function DistribuicaoPage() {
             filtro: "provisionado" as StatusDL | "",
           },
           {
+            // "Repasses realizados" (docx 11.12, item 1.8): segue o filtro
+            // Competência do topo, como o "Contas pagas" do Financeiro.
             key: "rep",
-            label: `Repasse realizado individual – ${mesHumano(mesVigente)}`,
-            qtd: resumo?.qtd_realizado ?? 0,
+            label: `Repasses realizados · ${mesesSel.length === 0 ? "todas" : mesesSel.length === 1 ? mesHumano(mesesSel[0]) : `${mesesSel.length} meses`}`,
+            qtd: cardGlobal.resumo?.qtd_realizado ?? 0,
             unidade: "lançamento",
-            valor: resumo?.realizado ?? 0,
+            valor: cardGlobal.resumo?.realizado ?? 0,
             icon: <Users size={15} />,
             iconClass: "bg-emerald-50 text-emerald-600",
             labelClass: "text-emerald-700",
             valorClass: "text-emerald-700",
-            help: `Detalhado da competência ${mesHumano(mesVigente)} já baixado (repassado às contas pessoais dos sócios), independentemente do filtro Competência. Clique para filtrar a tabela.`,
+            help: `Detalhado já baixado (repassado às contas pessoais dos sócios) ${competenciaGlobalTexto}. Acompanha o filtro Competência lá em cima. Clique para ver na tabela.`,
             filtro: "realizado" as StatusDL | "",
+            seguirCompetencia: true,
           },
         ]).map((c) => (
           <button
@@ -1585,13 +1595,14 @@ export function DistribuicaoPage() {
               className="w-44"
               value={filterContas}
               onChange={(v) => { setFilterContas(v); setPage(1); }}
-              options={contasFiltraveis.map((c) => ({
+              options={[...contasFiltraveis.filter((c) => c.ativa), ...contasFiltraveis.filter((c) => !c.ativa)].map((c) => ({
                 value: c.id,
                 label: filterSocios.length === 1 ? c.nome : `${c.nome} · ${nomeSocio(c.socio_id)}`,
+                inativo: !c.ativa,
               }))}
               placeholder="Todas as contas"
               searchPlaceholder="Buscar conta destino…"
-              emptyText="Nenhuma conta ativa"
+              emptyText="Nenhuma conta"
               unitLabel="contas"
             />
             {/* Período pela DATA DO REPASSE (RF 23-jul — substitui a pesquisa por mês) */}
@@ -1956,7 +1967,15 @@ export function DistribuicaoPage() {
                         <div>{r.classificacao?.nome ?? r.classificacao_pessoal}</div>
                         <div className="text-stone-400 text-[10px]">{r.classificacao_pessoal}</div>
                       </td>
-                      <td className="px-4 py-3 text-stone-700 max-w-[240px] truncate" title={r.descricao}>{r.descricao}</td>
+                      <td className="px-4 py-3 text-stone-700 max-w-[240px] truncate" title={r.descricao}>
+                        {(r.anexos_qtd_dl ?? 0) > 0 && (
+                          <span title={`${r.anexos_qtd_dl} documento${r.anexos_qtd_dl === 1 ? "" : "s"} anexado${r.anexos_qtd_dl === 1 ? "" : "s"} — abra o lançamento para ver`}
+                            className="mr-1 inline-flex items-center gap-0.5 rounded bg-sky-50 px-1 text-[10px] font-semibold text-sky-700 align-middle">
+                            <Paperclip size={11} />{r.anexos_qtd_dl}
+                          </span>
+                        )}
+                        {r.descricao}
+                      </td>
                       <td className="px-4 py-3 text-stone-500 text-xs max-w-[160px] truncate"
                         title={r.conta_bancaria_socio?.nome ?? r.conta_bancaria_socio_nome ?? ""}>
                         {r.conta_bancaria_socio?.nome ?? r.conta_bancaria_socio_nome ?? <span className="text-stone-300">—</span>}
@@ -2092,6 +2111,13 @@ export function DistribuicaoPage() {
             </div>
             <Textarea label="Observação" rows={2} value={form.observacao} readOnly={!podeEditar}
               onChange={(e) => setForm({ ...form, observacao: e.target.value })} />
+            {/* Documentos (anexos — 0075): no lançamento já salvo. */}
+            {editRow ? (
+              <AnexosLancamento origem="dl" lancamentoId={editRow.id} podeEditar={podeEditar}
+                onMudou={() => { void fetchData(); }} />
+            ) : anexosOk ? (
+              <p className="text-[11px] text-stone-400">Para anexar documentos (comprovante, NF), salve o lançamento e abra-o de novo.</p>
+            ) : null}
             <div className="flex gap-3 justify-end pt-2">
               <Button variant="ghost" onClick={guard.requestClose}>{podeEditar ? "Cancelar" : "Fechar"}</Button>
               {podeEditar && (

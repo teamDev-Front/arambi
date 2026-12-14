@@ -54,6 +54,7 @@ export type {
   IAProvider,
   ConfigIARow,
   AppConfigRow,
+  AnexoRow,
   AgentePromptRow,
   ChatSessionRow,
   ChatMensagemRow,

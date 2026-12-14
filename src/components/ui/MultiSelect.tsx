@@ -6,6 +6,12 @@ import { cn } from "@/lib/utils/cn";
 export interface MultiSelectOption {
   value: string;
   label: string;
+  /**
+   * Item desativado (conta, banco, classificação). Continua filtrável para
+   * achar lançamentos antigos, em tom mais claro e com "Inativo" (docx 11.12,
+   * item 1.6).
+   */
+  inativo?: boolean;
 }
 
 interface MultiSelectProps {
@@ -140,7 +146,12 @@ export function MultiSelect({
                   >
                     {sel && <Check size={11} />}
                   </span>
-                  <span className="truncate text-stone-700">{o.label}</span>
+                  <span className={cn("truncate", o.inativo ? "text-stone-400" : "text-stone-700")}>{o.label}</span>
+                  {o.inativo && (
+                    <span className="ml-auto shrink-0 rounded bg-stone-100 px-1.5 py-px text-[9px] font-semibold uppercase tracking-wide text-stone-400">
+                      Inativo
+                    </span>
+                  )}
                 </button>
               );
             })}

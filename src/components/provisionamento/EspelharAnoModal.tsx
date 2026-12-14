@@ -45,6 +45,8 @@ interface Props {
   anoOrigem: string;
   anos: string[];
   onConcluido: () => void;
+  /** Em Configurações (13-dez) quem decide é a permissão de lá. */
+  podeEditarOverride?: boolean;
 }
 
 /**
@@ -61,10 +63,11 @@ interface Props {
  *      carrega a etiqueta da origem), então rodar de novo é seguro;
  *   3. as cópias nascem PROVISIONADAS: são programação, não conta a pagar.
  */
-export function EspelharAnoModal({ open, onClose, anoOrigem, anos, onConcluido }: Props) {
+export function EspelharAnoModal({ open, onClose, anoOrigem, anos, onConcluido, podeEditarOverride }: Props) {
   const toast = useToast();
   // Modo leitura: a prévia é consulta, mas gravar o espelhamento não.
-  const { podeEditar } = useModulo("provisionamento");
+  const { podeEditar: podeEditarModulo } = useModulo("provisionamento");
+  const podeEditar = podeEditarOverride ?? podeEditarModulo;
   const { entries: statusEntries } = useStatusConfig();
 
   const [origem, setOrigem] = useState(anoOrigem);

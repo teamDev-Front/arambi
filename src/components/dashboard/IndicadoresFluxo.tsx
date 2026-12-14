@@ -28,9 +28,11 @@ interface Props {
   meses: string[];
   /** "YYYY-MM" de hoje. */
   mesAtual: string;
+  /** Sem o card de Despesas Variáveis (Provisionamento Anual, vídeo da Adri 11.12). */
+  semDespesaVariavel?: boolean;
 }
 
-export function IndicadoresFluxo({ linhas, meses, mesAtual }: Props) {
+export function IndicadoresFluxo({ linhas, meses, mesAtual, semDespesaVariavel }: Props) {
   // Códigos atuais do plano (podem ser renumerados — 0066), só para os textos de ajuda.
   const papeis = usePapeis();
   const ind = useMemo(() => {
@@ -122,9 +124,11 @@ export function IndicadoresFluxo({ linhas, meses, mesAtual }: Props) {
     },
   ];
 
+  const visiveis = semDespesaVariavel ? cards.filter((c) => c.titulo !== "Saldo Despesas Variáveis") : cards;
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5 gap-4">
-      {cards.map((c) => <CardIndicador key={c.titulo} {...c} />)}
+    <div className={cn("grid grid-cols-1 sm:grid-cols-2 gap-4",
+      semDespesaVariavel ? "xl:grid-cols-4" : "lg:grid-cols-3 2xl:grid-cols-5")}>
+      {visiveis.map((c) => <CardIndicador key={c.titulo} {...c} />)}
     </div>
   );
 }

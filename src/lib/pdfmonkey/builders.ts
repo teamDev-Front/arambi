@@ -29,6 +29,7 @@ import type {
 // mesmos métodos retornando o mesmo tipo — a interface mínima abaixo basta.
 interface QueryFiltravel {
   eq: (col: string, val: unknown) => QueryFiltravel;
+  gt: (col: string, val: unknown) => QueryFiltravel;
   in: (col: string, vals: readonly unknown[]) => QueryFiltravel;
   gte: (col: string, val: unknown) => QueryFiltravel;
   lte: (col: string, val: unknown) => QueryFiltravel;
@@ -68,6 +69,11 @@ function aplicarEscopo<T>(query: T, scope: ReportScope | undefined, mesFallback:
   eqOuIn("tipo_despesa", f.tipo_despesa);
   eqOuIn("forma_pgto", f.forma_pgto);
   if (f.somente_negativos)         r = r.lt("valor", 0);
+  // Filtro "Documentos" da tela (anexos — 0075): a capa sai com o mesmo recorte
+  // do modal. Campos calculados anexos_qtd / tem_comprovante.
+  if (f.documento === "com")       r = r.gt("anexos_qtd", 0);
+  else if (f.documento === "sem")  r = r.eq("anexos_qtd", 0);
+  else if (f.documento === "pago_sem_comprovante") r = r.eq("status", "pago").eq("tem_comprovante", false);
   if (f.data_de)                   r = r.gte("data", f.data_de);
   if (f.data_ate)                  r = r.lte("data", f.data_ate);
   if (f.emissao_de)                r = r.gte("data_emissao", f.emissao_de);
@@ -88,6 +94,48 @@ function aplicarEscopo<T>(query: T, scope: ReportScope | undefined, mesFallback:
  * depois da leitura, por cima da seleção/filtros. O corpo da requisição não é
  * confiável — só listas valem. Sem banco/centro = "".
  */
+/**
+ * Link do documento de cada lançamento na capa (anexos — 0075). Prefere o
+ * comprovante; depois NF, boleto e outro. O link passa pelo sistema
+ * (/api/anexos/<id>): pede login e confere a permissão, como qualquer tela.
+ * Sem a tabela (antes da 0075) ou em qualquer erro, a capa sai sem links.
+ */
+const ORDEM_TIPO_ANEXO = ["comprovante", "nf", "boleto", "outro"];
+async function linksDeAnexos(
+  supabase: SupabaseClient<Database>,
+  origem: "empresa" | "dl",
+  ids: string[],
+): Promise<Map<string, { url: string; qtd: number }>> {
+  const mapa = new Map<string, { url: string; qtd: number }>();
+  const unicos = Array.from(new Set(ids.filter(Boolean)));
+  if (unicos.length === 0) return mapa;
+  const col = origem === "empresa" ? "transacao_empresa_id" : "transacao_socio_id";
+  const base = (process.env.NEXT_PUBLIC_SITE_URL || "https://www.arambi.com.br").replace(/\/+$/, "");
+  try {
+    const partes = await emLotes(unicos, async (lote) => {
+      const { data, error } = await supabase
+        .from("anexos")
+        .select("id, transacao_empresa_id, transacao_socio_id, tipo")
+        .in(col, lote)
+        .eq("status", "ativo");
+      if (error) throw new Error(error.message);
+      return (data ?? []) as { id: string; transacao_empresa_id: string | null; transacao_socio_id: string | null; tipo: string }[];
+    });
+    const porLanc = new Map<string, { id: string; tipo: string }[]>();
+    for (const a of partes.flat()) {
+      const lid = (origem === "empresa" ? a.transacao_empresa_id : a.transacao_socio_id) ?? "";
+      porLanc.set(lid, [...(porLanc.get(lid) ?? []), a]);
+    }
+    for (const [lid, lista] of porLanc) {
+      const melhor = [...lista].sort((x, y) => ORDEM_TIPO_ANEXO.indexOf(x.tipo) - ORDEM_TIPO_ANEXO.indexOf(y.tipo))[0];
+      mapa.set(lid, { url: `${base}/api/anexos/${melhor.id}`, qtd: lista.length });
+    }
+  } catch {
+    return new Map();
+  }
+  return mapa;
+}
+
 function passaNosDesmarcados(
   t: { conta_bancaria_id: string | null; centro_custo_cod: string | null; status: string; tipo_despesa: string },
   d: ReportScopeDesmarcados | undefined,
@@ -284,7 +332,7 @@ export async function buildCapaEmpresa(
   let txQuery = supabase
     .from("transacoes_empresa")
     .select(`
-      conta_bancaria_id, data, descricao, fornecedor_nome, valor, forma_pgto, tipo_despesa, ref, parcelas,
+      id, conta_bancaria_id, data, descricao, fornecedor_nome, valor, forma_pgto, tipo_despesa, ref, parcelas,
       conta_contabil_cod, centro_custo_cod, status, origem_planilha, resgate_auto_id,
       conta_bancaria:contas_bancarias_empresa!conta_bancaria_id(apelido, nome, banco, ordem),
       centro_custo:classificacao_financeira!transacoes_empresa_centro_custo_cod_fkey(nome)
@@ -295,6 +343,7 @@ export async function buildCapaEmpresa(
   const { data: tsAll } = await txQuery.order("data").order("created_at");
 
   type TransacaoComConta = {
+    id: string;
     conta_bancaria_id: string | null;
     data: string;
     descricao: string | null;
@@ -350,7 +399,9 @@ export async function buildCapaEmpresa(
     return "outras";
   };
 
-  type ListItem = { vencimento: string; valor: string; descricao: string; banco: string; pgto: string; informativo?: boolean };
+  // anexo_url / anexo_qtd (0075): link do documento do lançamento, quando houver.
+  type ListItem = { vencimento: string; valor: string; descricao: string; banco: string; pgto: string; informativo?: boolean; anexo_url?: string; anexo_qtd?: number };
+  const anexosCapa = await linksDeAnexos(supabase, "empresa", txs.map((t) => t.id));
   const buckets: Record<Secao, { items: ListItem[]; total: number }> = {
     fixa:          { items: [], total: 0 },
     variavel:      { items: [], total: 0 },
@@ -448,6 +499,7 @@ export async function buildCapaEmpresa(
       // "Pix", "Boleto", "Cartão de Crédito"… (era o código cru "pix"/"boleto").
       pgto: cartao ? PGTO_CARTAO_INFORMATIVO : pgtoLabel(t.forma_pgto),
       ...(cartao ? { informativo: true } : {}),
+      ...(anexosCapa.has(t.id) ? { anexo_url: anexosCapa.get(t.id)!.url, anexo_qtd: anexosCapa.get(t.id)!.qtd } : {}),
     });
     if (cartao) { totalCartao += valor; continue; } // listada, mas não soma
     buckets[secao].total += valor;
@@ -613,7 +665,7 @@ export async function buildCapaSocio(
     .order("ordem");
 
   const CAMPOS_LANCAMENTO = `
-      data, data_vencimento, data_vencimento_despesa,
+      id, data, data_vencimento, data_vencimento_despesa,
       classificacao_pessoal, descricao, valor, conta_bancaria_socio_id,
       conta_bancaria_socio_nome,
       conta_bancaria:contas_bancarias_socio(id, banco, nome),
@@ -646,6 +698,7 @@ export async function buildCapaSocio(
   }
 
   type LancamentoSocio = {
+    id: string;
     data: string;
     data_vencimento: string | null;
     data_vencimento_despesa: string | null;
@@ -659,7 +712,7 @@ export async function buildCapaSocio(
   };
 
   type BucketKey = "imovel" | "familia" | "renda" | "pessoais" | "fazenda" | "contratos";
-  const buckets: Record<BucketKey, { items: { vencimento: string; valor: string; descricao: string; banco: string }[]; total: number }> = {
+  const buckets: Record<BucketKey, { items: { vencimento: string; valor: string; descricao: string; banco: string; anexo_url?: string; anexo_qtd?: number }[]; total: number }> = {
     imovel:    { items: [], total: 0 },
     familia:   { items: [], total: 0 },
     renda:     { items: [], total: 0 },
@@ -697,6 +750,8 @@ export async function buildCapaSocio(
   const ordenados = ((lancamentos ?? []) as unknown as LancamentoSocio[])
     .slice()
     .sort((a, b) => (dataCapa(a) < dataCapa(b) ? -1 : dataCapa(a) > dataCapa(b) ? 1 : 0));
+  // Link do documento de cada lançamento (anexos — 0075).
+  const anexosCapaSocio = await linksDeAnexos(supabase, "dl", ordenados.map((l) => l.id));
 
   // Totais por banco a partir das MESMAS linhas das tabelas (regra de ouro do
   // template novo: total_geral = soma das seções = soma das caixas de banco).
@@ -714,11 +769,13 @@ export async function buildCapaSocio(
     // Nome da conta ("Bradesco 3489 C/C 3154-2") — contém a palavra-chave que o
     // template usa para cor e logo; só o banco ("Bradesco") juntaria duas contas.
     const label = l.conta_bancaria?.nome ?? l.conta_bancaria_socio_nome ?? "—";
+    const anexo = anexosCapaSocio.get(l.id);
     buckets[k].items.push({
       vencimento: formatDataCurta(dataCapa(l)),
       valor: brl(valor),
       descricao: l.descricao,
       banco: label,
+      ...(anexo ? { anexo_url: anexo.url, anexo_qtd: anexo.qtd } : {}),
     });
     const cid = l.conta_bancaria?.id ?? l.conta_bancaria_socio_id;
     if (cid) totalPorContaId.set(cid, (totalPorContaId.get(cid) ?? 0) + valor);

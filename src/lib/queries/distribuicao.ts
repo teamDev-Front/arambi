@@ -6,6 +6,7 @@
 // (Cora → Inter → contas pessoais) via fn_consolidar_repasse_dl.
 
 import { createClient } from "@/lib/supabase/client";
+import { suportaAnexos } from "./anexos";
 import { obterPapeis } from "@/lib/plano/papeis-client";
 import { semCamposDeOrigem } from "./preservar-origem";
 import { emLotes } from "./lotes";
@@ -26,6 +27,8 @@ export interface TransacaoSocioRich extends TransacaoSocioRow {
   socio?: { id: string; nome_completo: string; apelido: string | null } | null;
   classificacao?: { codigo: string; nome: string } | null;
   conta_bancaria_socio?: { id: string; nome: string; banco: string | null } | null;
+  /** Quantos anexos (0075) — só vem quando a migration está aplicada. */
+  anexos_qtd_dl?: number;
 }
 
 const TS_SELECT = `
@@ -74,11 +77,17 @@ export async function listarDetalhado(
   filtros: ListarDetalhadoFiltros = {},
 ): Promise<TransacaoSocioRich[]> {
   const supabase = createClient();
+  // Clipe da tabela (anexos, 0075): o campo calculado só existe depois da migration.
+  const comAnexos = await suportaAnexos();
+  // Consulta montada a cada página: o Supabase devolve no máximo 1.000 linhas
+  // por resposta (13-dez) e o builder do supabase-js acumula filtros.
+  const montar = () => {
   let q = supabase
     .from("transacoes_socio")
-    .select(TS_SELECT)
+    .select((comAnexos ? `${TS_SELECT}, anexos_qtd_dl` : TS_SELECT) as typeof TS_SELECT)
     .order("data_vencimento", { ascending: true, nullsFirst: false })
-    .order("created_at", { ascending: true });
+    .order("created_at", { ascending: true })
+    .order("id", { ascending: true });
 
   if (Array.isArray(filtros.mesReferencia)) {
     if (filtros.mesReferencia.length) q = q.in("mes_referencia", filtros.mesReferencia);
@@ -106,9 +115,18 @@ export async function listarDetalhado(
     if (s) q = q.or(`descricao.ilike.%${s}%,observacao.ilike.%${s}%`);
   }
 
-  const { data, error } = await q.range(0, 1999);
-  if (error) throw error;
-  return (data ?? []) as unknown as TransacaoSocioRich[];
+  return q;
+  };
+
+  const linhas: TransacaoSocioRich[] = [];
+  for (let de = 0; de < 5000; de += 1000) {
+    const { data, error } = await montar().range(de, de + 999);
+    if (error) throw error;
+    const lote = (data ?? []) as unknown as TransacaoSocioRich[];
+    linhas.push(...lote);
+    if (lote.length < 1000) break;
+  }
+  return linhas;
 }
 
 export async function criarDetalhado(payload: TransacaoSocioInsert): Promise<TransacaoSocioRow> {
@@ -450,6 +468,18 @@ export async function listarContasAtivasSocios(): Promise<ContaBancariaSocioRow[
     .from("contas_bancarias_socio")
     .select("*")
     .eq("ativa", true)
+    .order("ordem", { ascending: true, nullsFirst: false })
+    .order("nome");
+  if (error) throw error;
+  return (data ?? []) as ContaBancariaSocioRow[];
+}
+
+/** Filtro "Conta destino" (docx 11.12, item 1.6): ativas e inativas (a tela marca as inativas). */
+export async function listarContasSociosParaFiltro(): Promise<ContaBancariaSocioRow[]> {
+  const supabase = createClient();
+  const { data, error } = await supabase
+    .from("contas_bancarias_socio")
+    .select("*")
     .order("ordem", { ascending: true, nullsFirst: false })
     .order("nome");
   if (error) throw error;

@@ -459,7 +459,7 @@ export const CONFIG_RESGATE = {
   contaFatura: "resgate_conta_fatura",
   /** "mesmo_dia" | "dia_util_anterior". */
   dataRegra: "resgate_data_regra",
-  /** "dia" (um por dia) | "agendamento" (um por leva que foi ao banco junta). */
+  /** "dia" (um por dia DE AGENDAMENTO — 0074) | "agendamento" (um por leva que foi ao banco junta). */
   agrupamento: "resgate_agrupamento",
   /** Descrição dos resgates do dia a dia. Vazio = texto antigo (obra da sede). */
   descricao: "resgate_descricao",
@@ -470,6 +470,55 @@ export const CONFIG_RESGATE = {
   /** "on" | "off" — aviso quando o resgate passa do saldo da conta de investimento. */
   validarSaldo: "resgate_validar_saldo",
 } as const;
+
+/**
+ * Resgate da perna da DL (0074, docx 11.12 item 1.1). Só valem para os repasses
+ * consolidados depois da troca.
+ */
+export const CONFIG_DL_RESGATE = {
+  /** "on" (gera, padrão) | "off" (a perna nasce "já coberta"). */
+  gera: "dl_resgate_gera",
+  /** id da conta de investimento; vazio = a conta da programação mensal (Fundo). */
+  conta: "dl_resgate_conta",
+  /** "" (regra geral) | "mesmo_dia" | "dia_util_anterior". */
+  dataRegra: "dl_resgate_data_regra",
+} as const;
+
+/**
+ * Textos das opções da Origem do recurso (0074, docx 11.12 item 1.7). Vazio =
+ * texto padrão. O nome da conta continua vindo do apelido em Bancos.
+ */
+export const CONFIG_ORIGEM_ROTULOS = {
+  geraPadrao: "origem_rotulo_gera_padrao",
+  geraConta: "origem_rotulo_gera_conta",
+  coberto: "origem_rotulo_coberto",
+  saldo: "origem_rotulo_saldo",
+} as const;
+
+export const ROTULOS_ORIGEM_PADRAO = {
+  geraPadrao: "gera o resgate (padrão)",
+  geraConta: "gera o resgate desta conta",
+  coberto: "já coberto por resgate lançado (não gera)",
+  saldo: "Saldo da própria conta (tarifas) — sem resgate",
+} as const;
+
+export type RotulosOrigem = { -readonly [K in keyof typeof ROTULOS_ORIGEM_PADRAO]: string };
+
+/** Textos da Origem do recurso, já com o padrão onde a chave está vazia. */
+export async function obterRotulosOrigem(): Promise<RotulosOrigem> {
+  const supabase = createClient();
+  const { data } = await supabase
+    .from("app_config")
+    .select("chave, valor")
+    .in("chave", Object.values(CONFIG_ORIGEM_ROTULOS));
+  const por = new Map(((data ?? []) as { chave: string; valor: string }[]).map((r) => [r.chave, r.valor?.trim() ?? ""]));
+  const out = { ...ROTULOS_ORIGEM_PADRAO } as RotulosOrigem;
+  for (const k of Object.keys(CONFIG_ORIGEM_ROTULOS) as (keyof RotulosOrigem)[]) {
+    const v = por.get(CONFIG_ORIGEM_ROTULOS[k]);
+    if (v) out[k] = v;
+  }
+  return out;
+}
 
 /**
  * Como `obterConfigApp`, mas devolve `null` quando a chave não existe — é assim

@@ -126,7 +126,8 @@ export interface ConferenciaSicredi {
 }
 
 /** Status que representam movimento JÁ REALIZADO (bate com o extrato). */
-const STATUS_REALIZADO = ["pago", "recebido", "repassado", "resgatado", "aplicado", "aplicacao"];
+// "aplicacao" (amarelo) saiu em 13-dez (0074): é programação, não bate com o extrato.
+const STATUS_REALIZADO = ["pago", "recebido", "repassado", "resgatado", "aplicado"];
 
 /**
  * Linha que NÃO precisa ser cobrada de resgate: veio da importação da planilha

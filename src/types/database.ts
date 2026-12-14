@@ -753,6 +753,23 @@ export type AppConfigRow = {
   updated_at: string;
 };
 
+/** Anexo de lançamento (migration 0075). O arquivo fica no Backblaze B2. */
+export type AnexoRow = {
+  id: string;
+  transacao_empresa_id: string | null;
+  transacao_socio_id: string | null;
+  tipo: "nf" | "boleto" | "comprovante" | "outro";
+  nome_arquivo: string;
+  mime: string;
+  tamanho: number;
+  storage_key: string;
+  status: "pendente" | "ativo";
+  enviado_por: string | null;
+  enviado_por_nome: string | null;
+  created_at: string;
+  confirmado_em: string | null;
+};
+
 export type AgentePromptRow = {
   agente_id: string;                         // slug — "contabilidade", "adv-trabalhista"
   nome: string;
@@ -1232,6 +1249,12 @@ export interface Database {
         Row: ConfigIARow;
         Insert: Partial<ConfigIARow>;
         Update: Partial<ConfigIARow>;
+        Relationships: EmptyRels;
+      };
+      anexos: {
+        Row: AnexoRow;
+        Insert: Pick<AnexoRow, "nome_arquivo" | "mime" | "tamanho" | "storage_key"> & Partial<Omit<AnexoRow, "id" | "created_at">>;
+        Update: Partial<Omit<AnexoRow, "id" | "created_at">>;
         Relationships: EmptyRels;
       };
       app_config: {

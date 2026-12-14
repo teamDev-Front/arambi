@@ -5,6 +5,7 @@ import { createClient } from "@/lib/supabase/client";
 import { emLotes } from "./lotes";
 import { compararCodigo } from "./configuracoes";
 import { semCamposDeOrigem } from "./preservar-origem";
+import { suportaAnexos } from "./anexos";
 import type {
   TransacaoEmpresaRow,
   TransacaoEmpresaInsert,
@@ -21,7 +22,12 @@ export interface TransacaoEmpresaRich extends TransacaoEmpresaRow {
   conta_contabil?: { codigo: string; nome: string } | null;
   centro_custo?:   { codigo: string; nome: string } | null;
   conta_bancaria?: { id: string; nome: string; apelido: string | null } | null;
+  /** Quantos anexos (0075) — só vem quando a migration está aplicada. */
+  anexos_qtd?: number;
 }
+
+/** Filtro "Documentos" (anexos, 0075). */
+export type FiltroDocumento = "com" | "sem" | "pago_sem_comprovante";
 
 export interface ListarTransacoesFiltros {
   search?: string;                  // descrição/fornecedor/ref
@@ -61,6 +67,8 @@ export interface ListarTransacoesFiltros {
    * correspondente no SICREDI, por estarem amarrados").
    */
   somenteNegativos?: boolean;
+  /** Anexos (0075): com documento, sem documento, pago sem comprovante. */
+  documento?: FiltroDocumento;
 }
 
 export interface ListarTransacoesResult {
@@ -82,6 +90,7 @@ const TRANS_SELECT = `
 // listagem paginada e na exportação para garantir EXATAMENTE o mesmo recorte.
 interface QueryFiltravel {
   eq: (col: string, val: unknown) => QueryFiltravel;
+  gt: (col: string, val: unknown) => QueryFiltravel;
   in: (col: string, vals: readonly unknown[]) => QueryFiltravel;
   gte: (col: string, val: unknown) => QueryFiltravel;
   lte: (col: string, val: unknown) => QueryFiltravel;
@@ -114,6 +123,10 @@ function aplicarFiltros<T>(query: T, filtros: ListarTransacoesFiltros): T {
   if (filtros.dataAte)           r = r.lte("data", filtros.dataAte);
   if (filtros.emissaoDe)         r = r.gte("data_emissao", filtros.emissaoDe);
   if (filtros.emissaoAte)        r = r.lte("data_emissao", filtros.emissaoAte);
+  // Anexos (0075): campos calculados anexos_qtd / tem_comprovante do PostgREST.
+  if (filtros.documento === "com") r = r.gt("anexos_qtd", 0);
+  else if (filtros.documento === "sem") r = r.eq("anexos_qtd", 0);
+  else if (filtros.documento === "pago_sem_comprovante") r = r.eq("status", "pago").eq("tem_comprovante", false);
   if (filtros.ids) {
     // Lista vazia = recorte vazio (uuid sentinela evita `in ()` inválido).
     r = r.in("id", filtros.ids.length > 0 ? filtros.ids : ["00000000-0000-0000-0000-000000000000"]);
@@ -142,9 +155,11 @@ export async function listarTransacoesEmpresa(
   // no cabeçalho "Vencimento" da tela. created_at desempata de forma estável.
   const asc = sortDir === "asc";
   const [primeira, segunda] = ordenarPor === "registro" ? ["created_at", "data"] : ["data", "created_at"];
+  // Clipe da tabela (0075): o campo calculado só existe depois da migration.
+  const comAnexos = await suportaAnexos();
   let q = supabase
     .from("transacoes_empresa")
-    .select(TRANS_SELECT, { count: "exact" })
+    .select((comAnexos ? `${TRANS_SELECT}, anexos_qtd` : TRANS_SELECT) as typeof TRANS_SELECT, { count: "exact" })
     .order(primeira, { ascending: asc })
     .order(segunda, { ascending: asc });
 
@@ -155,7 +170,7 @@ export async function listarTransacoesEmpresa(
 
   const { data, count, error } = await q;
   if (error) throw error;
-  return { rows: (data ?? []) as TransacaoEmpresaRich[], total: count ?? 0 };
+  return { rows: (data ?? []) as unknown as TransacaoEmpresaRich[], total: count ?? 0 };
 }
 
 // ----------------------------------------------------------------------------
@@ -169,17 +184,38 @@ export interface ExportTransacoesResult {
   capped: boolean;
 }
 
+// ----------------------------------------------------------------------------
+// Leitura paginada (13-dez-2026): o Supabase de produção devolve NO MÁXIMO 1.000
+// linhas por resposta ("max rows"), mesmo pedindo range(0, 4999). Exportar,
+// "selecionar todos do filtro", o resumo da capa e o card "Contas pagas" paravam
+// calados em 1.000. Agora leem de 1.000 em 1.000 até o limite pedido.
+// ----------------------------------------------------------------------------
+const PAGINA_SUPABASE = 1000;
+
+interface ConsultaPaginavel {
+  range: (de: number, ate: number) => PromiseLike<{ data: unknown; error: unknown; count?: number | null }>;
+}
+
+async function lerPaginado<T>(montar: () => ConsultaPaginavel, cap: number): Promise<{ rows: T[]; count: number }> {
+  const rows: T[] = [];
+  let count = 0;
+  for (let de = 0; de < cap; de += PAGINA_SUPABASE) {
+    const ate = Math.min(de + PAGINA_SUPABASE, cap) - 1;
+    const { data, error, count: c } = await montar().range(de, ate);
+    if (error) throw error;
+    if (de === 0) count = c ?? 0;
+    const lote = (data ?? []) as T[];
+    rows.push(...lote);
+    if (lote.length < ate - de + 1) break;
+  }
+  return { rows, count: Math.max(count, rows.length) };
+}
+
 export async function listarTransacoesParaExport(
   opts: { filtros?: ListarTransacoesFiltros; transacaoIds?: string[]; cap?: number } = {},
 ): Promise<ExportTransacoesResult> {
   const supabase = createClient();
   const cap = opts.cap ?? 5000;
-
-  let q = supabase
-    .from("transacoes_empresa")
-    .select(TRANS_SELECT, { count: "exact" })
-    .order("data", { ascending: true })
-    .order("created_at", { ascending: true });
 
   if (opts.transacaoIds && opts.transacaoIds.length > 0) {
     // Seleção manual em LOTES (04-set): "Selecionar todos os registros do
@@ -198,13 +234,16 @@ export async function listarTransacoesParaExport(
         : a.created_at < b.created_at ? -1 : a.created_at > b.created_at ? 1 : 0);
     return { rows, total: opts.transacaoIds.length, capped: opts.transacaoIds.length > ids.length };
   }
-  q = aplicarFiltros(q, opts.filtros ?? {});
-  q = q.range(0, cap - 1);
-
-  const { data, count, error } = await q;
-  if (error) throw error;
-  const rows = (data ?? []) as TransacaoEmpresaRich[];
-  return { rows, total: count ?? rows.length, capped: (count ?? 0) > rows.length };
+  const { rows, count } = await lerPaginado<TransacaoEmpresaRich>(() => aplicarFiltros(
+    supabase
+      .from("transacoes_empresa")
+      .select(TRANS_SELECT, { count: "exact" })
+      .order("data", { ascending: true })
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true }),
+    opts.filtros ?? {},
+  ), cap);
+  return { rows, total: count, capped: count > rows.length };
 }
 
 // ----------------------------------------------------------------------------
@@ -225,18 +264,39 @@ export async function listarIdsValoresPorFiltro(
 ): Promise<IdsValoresResult> {
   const supabase = createClient();
   const asc = sortDir === "asc";
-  let q = supabase
-    .from("transacoes_empresa")
-    .select("id, valor", { count: "exact" })
-    .order("data", { ascending: asc })
-    .order("created_at", { ascending: asc });
-  q = aplicarFiltros(q, filtros);
-  q = q.range(0, cap - 1);
-  const { data, count, error } = await q;
-  if (error) throw error;
-  const itens = ((data ?? []) as { id: string; valor: number }[])
-    .map((r) => ({ id: r.id, valor: Number(r.valor) || 0 }));
-  return { itens, total: count ?? itens.length, capped: (count ?? 0) > itens.length };
+  const { rows, count } = await lerPaginado<{ id: string; valor: number }>(() => aplicarFiltros(
+    supabase
+      .from("transacoes_empresa")
+      .select("id, valor", { count: "exact" })
+      .order("data", { ascending: asc })
+      .order("created_at", { ascending: asc })
+      .order("id", { ascending: asc }),
+    filtros,
+  ), cap);
+  const itens = rows.map((r) => ({ id: r.id, valor: Number(r.valor) || 0 }));
+  return { itens, total: count, capped: count > itens.length };
+}
+
+/**
+ * Card "Contas pagas" (docx 11.12, item 1.8): quantidade e soma das saídas Pago
+ * nas competências (vazio = todas). Conta no banco (fn_contas_pagas_resumo,
+ * 0074); antes da migration, lê as linhas paginadas.
+ */
+export async function resumirContasPagas(meses: string[]): Promise<{ qtd: number; total: number }> {
+  const supabase = createClient();
+  const { data, error } = await supabase.rpc(
+    "fn_contas_pagas_resumo" as never,
+    { p_meses: meses.length ? meses : null } as never,
+  );
+  if (!error) {
+    const linha = ((data ?? []) as { qtd: number | string; total: number | string }[])[0];
+    return { qtd: Number(linha?.qtd ?? 0), total: Number(linha?.total ?? 0) };
+  }
+  const r = await listarIdsValoresPorFiltro(
+    { status: ["pago"], somenteNegativos: true, mesReferencia: meses.length ? meses : undefined },
+    50000,
+  );
+  return { qtd: r.total, total: r.itens.reduce((s, i) => s + i.valor, 0) };
 }
 
 /**
@@ -267,6 +327,8 @@ export async function obterStatusPorIds(ids: string[]): Promise<Array<{ id: stri
  */
 export interface ResumoEscopoLinha {
   valor: number;
+  /** Competência "YYYY-MM" — capa pelo recorte marcado (13-dez) escolhe o mês por aqui. */
+  mes: string;
   status: StatusAramburu;
   conta: string;
   centro: string;
@@ -289,10 +351,11 @@ export async function resumirEscopoTransacoes(
   scope: { filtros?: ListarTransacoesFiltros; transacaoIds?: string[] },
 ): Promise<ResumoEscopo> {
   const supabase = createClient();
-  let q = supabase
+  // Consulta nova a cada página: o builder do supabase-js acumula filtros.
+  const montarBase = () => supabase
     .from("transacoes_empresa")
     .select(
-      `id, valor, status, conta_bancaria_id, centro_custo_cod, tipo_despesa,
+      `id, valor, status, mes_referencia, conta_bancaria_id, centro_custo_cod, tipo_despesa,
        centro_custo:classificacao_financeira!transacoes_empresa_centro_custo_cod_fkey(codigo, nome),
        conta_bancaria:contas_bancarias_empresa!conta_bancaria_id(id, nome, apelido)`,
       { count: "exact" },
@@ -302,6 +365,7 @@ export async function resumirEscopoTransacoes(
     id: string;
     valor: number;
     status: StatusAramburu;
+    mes_referencia: string | null;
     conta_bancaria_id: string | null;
     centro_custo_cod: string | null;
     tipo_despesa: TipoDespesa;
@@ -318,7 +382,7 @@ export async function resumirEscopoTransacoes(
       const { data, error } = await supabase
         .from("transacoes_empresa")
         .select(
-          `id, valor, status, conta_bancaria_id, centro_custo_cod, tipo_despesa,
+          `id, valor, status, mes_referencia, conta_bancaria_id, centro_custo_cod, tipo_despesa,
            centro_custo:classificacao_financeira!transacoes_empresa_centro_custo_cod_fkey(codigo, nome),
            conta_bancaria:contas_bancarias_empresa!conta_bancaria_id(id, nome, apelido)`,
         )
@@ -329,15 +393,14 @@ export async function resumirEscopoTransacoes(
     rows = partes.flat();
     count = scope.transacaoIds.length;
   } else {
-    if (scope.filtros) {
-      // Mesmo recorte da listagem/exportação (inclui os filtros novos de 23-jul).
-      q = aplicarFiltros(q, scope.filtros);
-    }
-    q = q.range(0, RESUMO_CAP - 1);
-    const res = await q;
-    if (res.error) throw res.error;
-    rows = (res.data ?? []) as unknown as Row[];
-    count = res.count;
+    // Mesmo recorte da listagem/exportação (inclui os filtros novos de 23-jul),
+    // lido de 1.000 em 1.000 (limite do Supabase por resposta).
+    const lido = await lerPaginado<Row>(
+      () => aplicarFiltros(montarBase().order("id", { ascending: true }), scope.filtros ?? {}),
+      RESUMO_CAP,
+    );
+    rows = lido.rows;
+    count = lido.count;
   }
 
   let soma = 0;
@@ -360,6 +423,7 @@ export async function resumirEscopoTransacoes(
     capped: (count ?? 0) > rows.length,
     linhas: rows.map((r) => ({
       valor: Number(r.valor) || 0,
+      mes: r.mes_referencia ?? "",
       status: r.status,
       conta: r.conta_bancaria_id ?? "",
       centro: r.centro_custo_cod ?? "",
@@ -965,6 +1029,51 @@ export async function restaurarCampoEmMassa(campo: CampoEmMassa, anteriores: Cam
   }
 }
 
+// ----------------------------------------------------------------------------
+// Trocar texto na descrição em lote (docx 11.12, item 2.1 — depois do "Espelhar
+// ano"). O banco faz a troca (fn_substituir_descricao, 0074) e ignora as linhas
+// das automações. Antes, guarda a descrição de cada um para o "Desfazer".
+// ----------------------------------------------------------------------------
+export interface DescricaoAnterior { id: string; descricao: string }
+
+export async function substituirDescricaoEmMassa(
+  ids: string[], de: string, para: string,
+): Promise<{ alterados: number; anteriores: DescricaoAnterior[] }> {
+  if (ids.length === 0 || !de) return { alterados: 0, anteriores: [] };
+  const supabase = createClient();
+  const partes = await emLotes(ids, async (lote) => {
+    const { data, error } = await supabase
+      .from("transacoes_empresa")
+      .select("id, descricao, origem_planilha")
+      .in("id", lote);
+    if (error) throw error;
+    return (data ?? []) as { id: string; descricao: string; origem_planilha: string | null }[];
+  });
+  const anteriores = partes.flat()
+    .filter((r) => (r.descricao ?? "").includes(de) && !ehLinhaAutomatica(r.origem_planilha))
+    .map((r) => ({ id: r.id, descricao: r.descricao }));
+  if (anteriores.length === 0) return { alterados: 0, anteriores };
+
+  const { data, error } = await supabase.rpc(
+    "fn_substituir_descricao" as never,
+    { p_ids: anteriores.map((a) => a.id), p_de: de, p_para: para } as never,
+  );
+  if (error) {
+    if (/fn_substituir_descricao|schema cache|does not exist/i.test(error.message)) {
+      throw new Error("A troca de descrição em lote fica disponível depois que a migration 0074 for aplicada no banco.");
+    }
+    throw error;
+  }
+  return { alterados: Number(data ?? 0), anteriores };
+}
+
+export async function restaurarDescricoes(anteriores: DescricaoAnterior[]): Promise<void> {
+  if (anteriores.length === 0) return;
+  const supabase = createClient();
+  const { error } = await supabase.rpc("fn_restaurar_descricoes" as never, { p_itens: anteriores } as never);
+  if (error) throw error;
+}
+
 /**
  * Exclui vários lançamentos de uma vez (ações em lote — RF 24-jul).
  * DELETE único com retorno dos ids: se RLS bloquear tudo, erra; se bloquear
@@ -1059,12 +1168,14 @@ export async function deletarTransacaoEmpresa(id: string): Promise<void> {
 // ----------------------------------------------------------------------------
 // Lookups (carregados uma vez por sessão na página)
 // ----------------------------------------------------------------------------
-export async function listarClassificacoes(): Promise<ClassificacaoFinanceiraRow[]> {
+export async function listarClassificacoes(
+  /** Filtros da tabela (docx 11.12, item 1.6): as inativas entram, marcadas. */
+  incluirInativas = false,
+): Promise<ClassificacaoFinanceiraRow[]> {
   const supabase = createClient();
-  const { data, error } = await supabase
-    .from("classificacao_financeira")
-    .select("*")
-    .eq("ativo", true);
+  let q = supabase.from("classificacao_financeira").select("*");
+  if (!incluirInativas) q = q.eq("ativo", true);
+  const { data, error } = await q;
   if (error) throw error;
   // Ordena por CÓDIGO (1.1 < 1.1.3 < 1.2 < 2.10) em vez da coluna `ordem`:
   // classificações criadas no Admin ficam com `ordem` NULL e caíam no FIM dos

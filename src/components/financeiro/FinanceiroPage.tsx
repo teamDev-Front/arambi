@@ -5,7 +5,10 @@ import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { Modal } from "@/components/ui/Modal";
 import { Input, Select, Textarea } from "@/components/ui/Input";
-import { obterConfigApp, CONFIG_RESGATE, CONFIG_RESGATE_CONTA_ORIGEM } from "@/lib/queries/configuracoes";
+import {
+  obterConfigApp, CONFIG_RESGATE, CONFIG_RESGATE_CONTA_ORIGEM,
+  obterRotulosOrigem, ROTULOS_ORIGEM_PADRAO, type RotulosOrigem,
+} from "@/lib/queries/configuracoes";
 import { MultiSelect } from "@/components/ui/MultiSelect";
 import { CompetenciaMultiSelect } from "@/components/ui/CompetenciaMultiSelect";
 import { ComboBox } from "@/components/ui/ComboBox";
@@ -22,15 +25,18 @@ import { ConferenciaSicrediModal } from "@/components/financeiro/ConferenciaSicr
 import { ehResgateAutomatico } from "@/lib/queries/resgates";
 import { usePapeis } from "@/lib/plano/papeis-client";
 import { useContaOrigemDL } from "@/lib/hooks/useContaOrigemDL";
-import type { ListarTransacoesFiltros } from "@/lib/queries/financeiro";
+import type { ListarTransacoesFiltros, FiltroDocumento } from "@/lib/queries/financeiro";
 import {
   Plus, FileText, Search, Edit2, Eye, Trash2, Copy,
   TrendingUp, Loader2,
   FileDown, CalendarRange,
   ChevronUp, ChevronDown, Wallet, FilterX,
   AlertTriangle, CalendarClock, CalendarDays,
-  Tag, X, ListChecks, BarChart3, Layers, Scale,
+  Tag, X, ListChecks, BarChart3, Layers, Scale, CheckCircle2, Paperclip,
 } from "lucide-react";
+import { BancoDetalheModal } from "@/components/dashboard/BancoDetalheModal";
+import { AnexosLancamento, type AnexoPendente } from "@/components/anexos/AnexosLancamento";
+import { enviarAnexo, suportaAnexos } from "@/lib/queries/anexos";
 import { formatCurrency, formatDate } from "@/lib/utils/format";
 import {
   listarTransacoesEmpresa,
@@ -64,6 +70,10 @@ import {
   restaurarOrigens,
   aplicarCampoEmMassa,
   restaurarCampoEmMassa,
+  substituirDescricaoEmMassa,
+  restaurarDescricoes,
+  resumirContasPagas,
+  ehLinhaAutomatica,
   type CampoEmMassa,
   ORIGEM_SALDO_DA_CONTA,
   criarTransacoesSemSaldoInvest,
@@ -140,6 +150,14 @@ const NOME_MES = [
 ];
 
 /** "2026-08" → "08/2026" (rótulo curto do card de Despesa Variável). */
+/**
+ * Filtros (docx 11.12, item 1.6): itens inativos continuam disponíveis para achar
+ * lançamentos antigos, mas vão para o fim da lista e aparecem como "Inativo".
+ */
+function opcoesFiltro<T extends { inativo?: boolean }>(opcoes: T[]): T[] {
+  return [...opcoes.filter((o) => !o.inativo), ...opcoes.filter((o) => o.inativo)];
+}
+
 const mesHumano = (m: string) => (m?.length === 7 ? `${m.slice(5)}/${m.slice(0, 4)}` : m || "—");
 const FORMA_PGTO_OPTIONS = semPorUltimo(FORMA_PGTO_LABEL);
 
@@ -293,6 +311,8 @@ export function FinanceiroPage() {
   const [suportaAplicacao, setSuportaAplicacao] = useState(false);
   const [contaPadraoResgateId, setContaPadraoResgateId] = useState("");
   const [contaProgramacaoId, setContaProgramacaoId] = useState("");
+  // Textos das opções da Origem do recurso (Automações, 0074).
+  const [rotulosOrigem, setRotulosOrigem] = useState<RotulosOrigem>({ ...ROTULOS_ORIGEM_PADRAO });
   const [fornecedores, setFornecedores] = useState<FornecedorRow[]>([]);
 
   // ---- resumo dos saldos bancários no cabeçalho (RF 23-jul) ----
@@ -395,6 +415,10 @@ export function FinanceiroPage() {
   // Competência (mês de referência) — seletor no HEADER, padronizado com a
   // Distribuição (ajuste 28-jul). "" = todas as competências.
   const [filterCompetencias, setFilterCompetencias] = useState<string[]>([]);
+  // Anexos (0075): filtro "Documentos" e fila do lançamento novo.
+  const [filterDocumento, setFilterDocumento] = useState<"" | FiltroDocumento>("");
+  const [anexosOk, setAnexosOk] = useState(false);
+  const [anexosPendentes, setAnexosPendentes] = useState<AnexoPendente[]>([]);
   const [mesesCompetencia, setMesesCompetencia] = useState<string[]>([]);
   useEffect(() => {
     listarMesesFinanceiro().then(setMesesCompetencia).catch(() => undefined);
@@ -435,6 +459,10 @@ export function FinanceiroPage() {
   // Despesas Variáveis (RF 31-jul) — card + histórico mensal.
   const [dvResumo, setDvResumo] = useState<ResumoDespesaVariavel | null>(null);
   const [dvOpen, setDvOpen] = useState(false);
+  // Clique no banco abre os últimos lançamentos dele, como na Home (docx 11.12, item 1.2).
+  const [bancoModal, setBancoModal] = useState<SaldoAtualBanco | null>(null);
+  // Card "Contas pagas" (docx 11.12, item 1.8): saídas Pago da competência escolhida.
+  const [contasPagas, setContasPagas] = useState<{ qtd: number; total: number } | null>(null);
   // Tela de seleção de campos da exportação (RF 31-jul).
   const [camposExportOpen, setCamposExportOpen] = useState(false);
   // Análises do Sicredi (pedido 04-ago): composição do resgate e conferência.
@@ -452,7 +480,10 @@ export function FinanceiroPage() {
 
   // ---- status em massa dos selecionados (RF 23-jul) ----
   // "Alterar…" (Adri, 30-out): escolhe O QUE mudar e só então o valor.
-  const [bulkCampo, setBulkCampo] = useState<"" | "status" | "banco" | "vencimento" | "origem">("");
+  const [bulkCampo, setBulkCampo] = useState<"" | "status" | "banco" | "vencimento" | "origem" | "descricao">("");
+  // Trocar texto na descrição (docx 11.12, item 2.1 — depois do "Espelhar ano").
+  const [bulkDe, setBulkDe] = useState("");
+  const [bulkPara, setBulkPara] = useState("");
   const [bulkStatus, setBulkStatus] = useState("");
   const [bulkBanco, setBulkBanco] = useState("");
   const [bulkVencimento, setBulkVencimento] = useState("");
@@ -535,19 +566,20 @@ export function FinanceiroPage() {
     const padrao = invest.find((b) => b.id === contaPadraoResgateId)
       ?? bancos.find((b) => b.nome === "Cooperativa Sicredi Investimento (0913)" || b.apelido === "SICREDINVEST");
     const outras = invest.filter((b) => b.id !== padrao?.id);
-    // Global sai da conta da programação mensal (Fundo Empresarial); sem ela
-    // configurada, qualquer outra conta pode ter coberto.
-    const daProgramacao = outras.filter((b) => b.id === contaProgramacaoId);
+    // "Já coberto" (13-dez): a conta da programação mensal (Fundo), MESMO quando
+    // ela é também a conta padrão — antes só as outras apareciam e faltava
+    // justamente "Fundo — já coberto". Sem programação configurada, todas.
+    const daProgramacao = invest.filter((b) => b.id === contaProgramacaoId);
     return [
-      { value: "", label: `${nome(padrao)} — gera o resgate (padrão)` },
-      ...outras.map((b) => ({ value: b.id, label: `${nome(b)} — gera o resgate desta conta` })),
-      ...(daProgramacao.length > 0 ? daProgramacao : outras).map((b) => ({
+      { value: "", label: `${nome(padrao)} — ${rotulosOrigem.geraPadrao}` },
+      ...outras.map((b) => ({ value: b.id, label: `${nome(b)} — ${rotulosOrigem.geraConta}` })),
+      ...(daProgramacao.length > 0 ? daProgramacao : invest).map((b) => ({
         value: PREFIXO_ORIGEM_COBERTA + b.id,
-        label: `${nome(b)} — já coberto por resgate lançado (não gera)`,
+        label: `${nome(b)} — ${rotulosOrigem.coberto}`,
       })),
-      { value: ORIGEM_SALDO_DA_CONTA, label: "Saldo da própria conta (tarifas) — sem resgate" },
+      { value: ORIGEM_SALDO_DA_CONTA, label: rotulosOrigem.saldo },
     ];
-  }, [bancos, contaPadraoResgateId, contaProgramacaoId]);
+  }, [bancos, contaPadraoResgateId, contaProgramacaoId, rotulosOrigem]);
 
   // Lookups da saída detalhada — carregados só quando a opção aparece.
   useEffect(() => {
@@ -578,6 +610,16 @@ export function FinanceiroPage() {
     () => classificacoes.filter((c) => c.nivel === 3),
     [classificacoes],
   );
+  // Filtros da tabela: ativas + inativas (marcadas). O formulário segue só com as ativas.
+  const [classificacoesFiltro, setClassificacoesFiltro] = useState<ClassificacaoFinanceiraRow[]>([]);
+  const filtroN2 = useMemo(
+    () => (classificacoesFiltro.length ? classificacoesFiltro : classificacoes).filter((c) => c.nivel === 2),
+    [classificacoesFiltro, classificacoes],
+  );
+  const filtroN3 = useMemo(
+    () => (classificacoesFiltro.length ? classificacoesFiltro : classificacoes).filter((c) => c.nivel === 3),
+    [classificacoesFiltro, classificacoes],
+  );
   const childrenOf = useCallback(
     (parent: string) => classificacoesN3.filter((c) => c.parent_codigo === parent),
     [classificacoesN3],
@@ -588,9 +630,9 @@ export function FinanceiroPage() {
   // modal "Nova Transação".
   const centrosFiltraveis = useMemo(
     () => (filterContaContabil.length
-      ? classificacoesN3.filter((c) => c.parent_codigo && filterContaContabil.includes(c.parent_codigo))
-      : classificacoesN3),
-    [classificacoesN3, filterContaContabil],
+      ? filtroN3.filter((c) => c.parent_codigo && filterContaContabil.includes(c.parent_codigo))
+      : filtroN3),
+    [filtroN3, filterContaContabil],
   );
 
   // Status data-driven (Admin → Status & Cores). Ativos para os filtros/seleções.
@@ -679,7 +721,7 @@ export function FinanceiroPage() {
     search || filterCompetencias.length || filterStatus.length || filterContaContabil.length || filterCentroCusto.length ||
     filterBanco.length || filterTipoDespesa.length || filterFormaPgto.length ||
     filterDataDe || filterDataAte || filterEmissaoDe || filterEmissaoAte ||
-    filterValorMin || filterValorMax || mostrarSoTagueados || filterSoNegativos,
+    filterValorMin || filterValorMax || mostrarSoTagueados || filterSoNegativos || filterDocumento,
   );
 
   // "Limpar todos os filtros" (RF 24-jul) — volta a listagem ao estado completo.
@@ -700,6 +742,7 @@ export function FinanceiroPage() {
     setFilterSoNegativos(false);
     setFilterValorMin("");
     setFilterValorMax("");
+    setFilterDocumento("");
     setMostrarSoTagueados(false);
     setPage(1);
   }
@@ -735,6 +778,17 @@ export function FinanceiroPage() {
       setFilterDataDe("");
       setFilterDataAte(fimDoMes);
     }
+    setPage(1);
+  }
+
+  // "Contas pagas" segue a competência do topo: o clique mantém a competência e
+  // filtra só as saídas Pagas (o número do card = a tabela).
+  function aplicarFiltroContasPagas() {
+    const competencias = filterCompetencias;
+    limparTodosFiltros();
+    setFilterCompetencias(competencias);
+    setFilterStatus(["pago"]);
+    setFilterSoNegativos(true);
     setPage(1);
   }
 
@@ -865,9 +919,10 @@ export function FinanceiroPage() {
     // "Ver só tagueados" (RF 24-jul): restringe a listagem — e, por tabela,
     // exportações/relatórios "pelos filtros" — aos lançamentos com TAG.
     ids: mostrarSoTagueados && tags.size > 0 ? Array.from(tags.keys()) : undefined,
+    documento: filterDocumento || undefined,
   }), [search, filterCompetencias, filterStatus, filterContaContabil, filterCentroCusto, filterBanco,
        filterTipoDespesa, filterFormaPgto, filterDataDe, filterDataAte, filterEmissaoDe, filterEmissaoAte, filterSoNegativos, filterValorMin, filterValorMax,
-       mostrarSoTagueados, tags]);
+       mostrarSoTagueados, tags, filterDocumento]);
   const competenciaSugerida = filterCompetencias[0] || filterDataDe?.slice(0, 7) || new Date().toISOString().slice(0, 7);
 
   /**
@@ -913,16 +968,19 @@ export function FinanceiroPage() {
     const f: string[] = [];
     if (search) f.push(`Busca: "${search}"`);
     if (filterCompetencias.length) f.push(`Competência: ${filterCompetencias.join(", ")}`);
+    if (filterDocumento) {
+      f.push(`Documentos: ${filterDocumento === "com" ? "com documento" : filterDocumento === "sem" ? "sem documento" : "pago sem comprovante"}`);
+    }
     if (filterStatus.length) f.push(`Status: ${filterStatus.map((s) => getStatusLabel(s)).join(", ")}`);
     if (filterContaContabil.length) {
       f.push(`Conta: ${filterContaContabil.map((cod) => {
-        const c = classificacoesN2.find((x) => x.codigo === cod);
+        const c = filtroN2.find((x) => x.codigo === cod);
         return c ? `${cod} – ${c.nome}` : cod;
       }).join(", ")}`);
     }
     if (filterCentroCusto.length) {
       f.push(`Centro de custo: ${filterCentroCusto.map((cod) => {
-        const c = classificacoesN3.find((x) => x.codigo === cod);
+        const c = filtroN3.find((x) => x.codigo === cod);
         return c ? `${cod} – ${c.nome}` : cod;
       }).join(", ")}`);
     }
@@ -962,8 +1020,8 @@ export function FinanceiroPage() {
     return { titulo: "Relatório de Lançamentos Financeiros", escopo, filtros: f };
   }, [search, filterCompetencias, filterStatus, filterContaContabil, filterCentroCusto, filterBanco,
       filterTipoDespesa, filterFormaPgto, filterDataDe, filterDataAte, filterEmissaoDe, filterEmissaoAte,
-      filterSoNegativos, filterValorMin, filterValorMax, selectedIds, classificacoesN2, classificacoesN3, bancos,
-      mostrarSoTagueados, tags]);
+      filterSoNegativos, filterValorMin, filterValorMax, selectedIds, filtroN2, filtroN3, bancos,
+      mostrarSoTagueados, tags, filterDocumento]);
 
   /**
    * Exporta o recorte (RF 31-jul: passa pela tela de seleção de campos).
@@ -1017,6 +1075,9 @@ export function FinanceiroPage() {
     suportaAplicacaoAutomatica().then(setSuportaAplicacao).catch(() => setSuportaAplicacao(false));
     obterConfigApp(CONFIG_RESGATE_CONTA_ORIGEM, "").then(setContaPadraoResgateId).catch(() => {});
     obterConfigApp(CONFIG_RESGATE.contaProgramacao, "").then(setContaProgramacaoId).catch(() => {});
+    obterRotulosOrigem().then(setRotulosOrigem).catch(() => {});
+    listarClassificacoes(true).then(setClassificacoesFiltro).catch(() => {});
+    suportaAnexos().then(setAnexosOk).catch(() => setAnexosOk(false));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -1042,6 +1103,16 @@ export function FinanceiroPage() {
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { fetchIndicadores(); }, [fetchIndicadores]);
 
+  // Contas pagas — recarrega ao trocar a competência e depois de cada mutação
+  // (os indicadores são recarregados nelas, então servem de gatilho).
+  useEffect(() => {
+    let vivo = true;
+    resumirContasPagas(filterCompetencias)
+      .then((r) => { if (vivo) setContasPagas(r); })
+      .catch(() => { if (vivo) setContasPagas(null); });
+    return () => { vivo = false; };
+  }, [filterCompetencias, indicadores]);
+
   // dados (refetch sempre que filtros / page mudam)
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -1063,6 +1134,7 @@ export function FinanceiroPage() {
   // ---- ações ----
   function openNew() {
     if (!podeEditar) return;
+    setAnexosPendentes([]);
     setEditId(null);
     setEditSnapshot(null);
     setForm({ ...EMPTY_FORM });
@@ -1092,6 +1164,7 @@ export function FinanceiroPage() {
     };
   }
   function openEdit(row: TransacaoEmpresaRich) {
+    setAnexosPendentes([]);
     setEditId(row.id);
     setEditSnapshot(row);
     setForm(rowToForm(row));
@@ -1101,12 +1174,34 @@ export function FinanceiroPage() {
   // dados do existente — a Lola ajusta só a descrição (ou o que precisar) e salva.
   function openDuplicate(row: TransacaoEmpresaRich) {
     if (!podeEditar) return;
+    setAnexosPendentes([]);
     setEditId(null);
     setEditSnapshot(null);
     setTipoSaida("global");
     setForm(rowToForm(row));
     setModalOpen(true);
     toast.info("Duplicando lançamento", "Revise os campos (ex.: descrição) e clique em Adicionar.");
+  }
+
+  // Documentos escolhidos ANTES de salvar um lançamento novo: sobem depois que
+  // ele existe. Cada falha aparece; o resumo só conta o que o servidor confirmou.
+  async function enviarPendentes(lancamentoId: string, destino = "") {
+    const fila = anexosPendentes;
+    setAnexosPendentes([]);
+    if (fila.length === 0) return;
+    let ok = 0;
+    for (const p of fila) {
+      try {
+        await enviarAnexo("empresa", lancamentoId, p.tipo, p.arquivo);
+        ok++;
+      } catch (e: unknown) {
+        toast.error("Documento não enviado", `${(e as Error).message ?? String(e)} Abra o lançamento e anexe de novo.`);
+      }
+    }
+    if (ok > 0) {
+      toast.success(ok === 1 ? "Documento anexado" : `${ok} documentos anexados`, destino ? `Anexado${ok === 1 ? "" : "s"} ${destino}.` : undefined);
+      await fetchData();
+    }
   }
 
   async function handleSave() {
@@ -1257,9 +1352,14 @@ export function FinanceiroPage() {
               // não há como desfazer com segurança, então só confirma.
               await criarTransacoesSemSaldoInvest(lote);
               toast.success(`${lote.length} parcelas geradas`, resumoParcelas);
+              if (anexosPendentes.length) {
+                toast.warning("Documentos não enviados", "Neste caminho o sistema não recebe as parcelas criadas: abra a parcela pelo lápis e anexe os documentos.");
+              }
             } else {
               const criadas = await criarTransacoesEmpresaLote(lote);
               const ids = criadas.map((t) => t.id);
+              // Documentos da fila vão para a 1ª parcela gerada.
+              if (ids[0]) void enviarPendentes(ids[0], `à parcela ${serie.inicio}/${serie.total}`);
               toast.desfazer(`${lote.length} parcelas geradas`, resumoParcelas, async () => {
                 await desfazerCriacao("transacoes_empresa", ids);
                 await Promise.all([fetchData(), fetchSaldos(), fetchIndicadores()]);
@@ -1274,8 +1374,12 @@ export function FinanceiroPage() {
             if (forcado) {
               await criarTransacoesSemSaldoInvest([unico]);
               toast.success("Lançamento criado");
+              if (anexosPendentes.length) {
+                toast.warning("Documentos não enviados", "Neste caminho o sistema não recebe o lançamento criado: abra-o pelo lápis e anexe os documentos.");
+              }
             } else {
               const criado = await criarTransacaoEmpresa(unico);
+              void enviarPendentes(criado.id);
               toast.desfazer("Lançamento criado", "Você tem 8 segundos para desfazer.", async () => {
                 await desfazerCriacao("transacoes_empresa", [criado.id]);
                 await Promise.all([fetchData(), fetchSaldos(), fetchIndicadores()]);
@@ -1513,16 +1617,47 @@ export function FinanceiroPage() {
     }
   }
 
+  // ---- descrição em lote: trocar um texto por outro (docx 11.12, item 2.1) ----
+  async function aplicarDescricaoEmMassa() {
+    if (!podeEditar || selectedIds.size === 0 || !bulkDe) return;
+    const de = bulkDe;
+    const para = bulkPara;
+    setBulkBusy(true);
+    try {
+      const r = await substituirDescricaoEmMassa(Array.from(selectedIds), de, para);
+      if (r.alterados === 0) {
+        toast.info("Nada a alterar", `Nenhum dos selecionados tem "${de}" na descrição (a busca diferencia maiúsculas; linhas automáticas ficam de fora).`);
+      } else {
+        toast.desfazer("Descrição alterada",
+          `${r.alterados} lançamento${r.alterados === 1 ? "" : "s"}: "${de}" → "${para}".`,
+          async () => {
+            await restaurarDescricoes(r.anteriores);
+            await fetchData();
+            toast.info("Alteração revertida", "As descrições voltaram ao texto anterior.");
+          });
+      }
+      limparSelecao();
+      setBulkCampo(""); setBulkDe(""); setBulkPara("");
+      await fetchData();
+    } catch (e: unknown) {
+      toast.error("Não foi possível alterar as descrições", (e as Error).message ?? String(e));
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
   const bulkPronto = (bulkCampo === "status" && !!bulkStatus)
     || (bulkCampo === "banco" && !!bulkBanco)
     || (bulkCampo === "vencimento" && !!bulkVencimento)
-    || (bulkCampo === "origem" && bulkOrigem !== SEM_ORIGEM_ESCOLHIDA);
+    || (bulkCampo === "origem" && bulkOrigem !== SEM_ORIGEM_ESCOLHIDA)
+    || (bulkCampo === "descricao" && !!bulkDe && bulkDe !== bulkPara);
 
   function aplicarAlteracaoEmMassa() {
     if (bulkCampo === "status") return aplicarStatusEmMassa();
     if (bulkCampo === "banco") return aplicarCampoSelecionados("conta_bancaria_id");
     if (bulkCampo === "vencimento") return aplicarCampoSelecionados("data");
     if (bulkCampo === "origem") return aplicarOrigemEmMassa();
+    if (bulkCampo === "descricao") return aplicarDescricaoEmMassa();
   }
 
   // ---- exclusão em massa dos selecionados (RF 24-jul) ----
@@ -1684,7 +1819,9 @@ export function FinanceiroPage() {
             {saldosBanco.map((b) => {
               const saldo = Number(b.saldo_atual);
               return (
-                <div key={b.conta_bancaria_id} className="flex items-center gap-2" title={b.banco_nome}>
+                <button key={b.conta_bancaria_id} type="button" onClick={() => setBancoModal(b)}
+                  className="flex items-center gap-2 rounded-lg -mx-1.5 px-1.5 py-0.5 text-left hover:bg-stone-50 cursor-pointer"
+                  title={`${b.banco_nome} — clique para ver os últimos lançamentos`}>
                   <BankLogo banco={b.banco_instituicao} apelido={b.banco_apelido} size={22} />
                   <div className="leading-tight">
                     <p className="text-[10px] text-stone-400">{b.banco_apelido ?? b.banco_nome}</p>
@@ -1692,7 +1829,7 @@ export function FinanceiroPage() {
                       {formatCurrency(saldo)}
                     </p>
                   </div>
-                </div>
+                </button>
               );
             })}
             <div className="flex items-center gap-2 pl-4 border-l border-stone-100 ml-auto">
@@ -1709,7 +1846,7 @@ export function FinanceiroPage() {
 
       {/* Indicadores de vencimento — foto global dos lançamentos em aberto (ajuste 24-jul) */}
       {indicadores && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-7 gap-3">
           {indicadorCards.map((c) => (
             <button
               key={c.key}
@@ -1735,6 +1872,33 @@ export function FinanceiroPage() {
               </span>
             </button>
           ))}
+
+          {/* Contas pagas (docx 11.12, item 1.8) — segue a competência do topo.
+              7 cards: numa linha em tela grande; no notebook, duas linhas. */}
+          <button
+            type="button"
+            onClick={aplicarFiltroContasPagas}
+            title={`Saídas com status Pago ${filterCompetencias.length ? `na competência ${filterCompetencias.map(mesHumano).join(", ")}` : "em todas as competências"}. Acompanha o filtro Competência lá em cima. Clique para ver na tabela.`}
+            className="rounded-xl border border-stone-200 bg-white shadow-sm px-3.5 py-2.5 flex items-center gap-3 text-left transition-colors hover:border-stone-300 hover:bg-stone-50 cursor-pointer"
+          >
+            <span className="h-8 w-8 shrink-0 rounded-full flex items-center justify-center bg-emerald-50 text-emerald-600">
+              <CheckCircle2 size={15} />
+            </span>
+            <span className="leading-tight min-w-0">
+              <p className="text-[10px] font-semibold uppercase tracking-wide truncate text-emerald-700">
+                Contas pagas · {filterCompetencias.length === 0 ? "todas" : filterCompetencias.length === 1 ? mesHumano(filterCompetencias[0]) : `${filterCompetencias.length} meses`}
+              </p>
+              <p className="text-sm font-bold tabular-nums text-stone-800 whitespace-nowrap">
+                {contasPagas === null ? <Loader2 size={13} className="inline-block animate-spin text-stone-300" /> : (
+                  <>
+                    {contasPagas.qtd}{" "}
+                    <span className="font-normal text-stone-400">conta{contasPagas.qtd === 1 ? "" : "s"} ·</span>{" "}
+                    <span className="text-emerald-700">{formatCurrency(Math.abs(contasPagas.total))}</span>
+                  </>
+                )}
+              </p>
+            </span>
+          </button>
 
           {/* Despesa Variável (RF 31-jul) — 5º card, estreito como os demais.
               Clique abre o histórico mensal do ano. */}
@@ -1767,6 +1931,8 @@ export function FinanceiroPage() {
           </button>
         </div>
       )}
+
+      <BancoDetalheModal banco={bancoModal} onClose={() => setBancoModal(null)} />
 
       {/* Histórico de Despesas Variáveis (RF 31-jul) */}
       <Modal open={dvOpen} onClose={() => setDvOpen(false)} title="Despesas Variáveis" size="lg">
@@ -1907,7 +2073,7 @@ export function FinanceiroPage() {
                 // não pertencem mais às contas selecionadas.
                 if (v.length) {
                   const validos = new Set(
-                    classificacoesN3
+                    filtroN3
                       .filter((c) => c.parent_codigo && v.includes(c.parent_codigo))
                       .map((c) => c.codigo),
                   );
@@ -1915,7 +2081,7 @@ export function FinanceiroPage() {
                 }
                 setPage(1);
               }}
-              options={classificacoesN2.map((c) => ({ value: c.codigo, label: `${c.codigo} – ${c.nome}` }))}
+              options={opcoesFiltro(filtroN2.map((c) => ({ value: c.codigo, label: `${c.codigo} – ${c.nome}`, inativo: !c.ativo })))}
               placeholder="Todas as contas"
               searchPlaceholder="Buscar conta…"
               emptyText="Nenhuma conta"
@@ -1925,7 +2091,7 @@ export function FinanceiroPage() {
               className="w-44"
               value={filterCentroCusto}
               onChange={(v) => { setFilterCentroCusto(v); setPage(1); }}
-              options={centrosFiltraveis.map((c) => ({ value: c.codigo, label: `${c.codigo} – ${c.nome}` }))}
+              options={opcoesFiltro(centrosFiltraveis.map((c) => ({ value: c.codigo, label: `${c.codigo} – ${c.nome}`, inativo: !c.ativo })))}
               placeholder="Todos os centros de custo"
               searchPlaceholder="Buscar centro de custo…"
               emptyText="Nenhum centro de custo"
@@ -1935,12 +2101,27 @@ export function FinanceiroPage() {
               className="w-36"
               value={filterBanco}
               onChange={(v) => { setFilterBanco(v); setPage(1); }}
-              options={bancos.map((b) => ({ value: b.id, label: b.apelido ?? b.nome }))}
+              options={opcoesFiltro(bancos.map((b) => ({ value: b.id, label: b.apelido ?? b.nome, inativo: !b.ativa })))}
               placeholder="Todos os bancos"
               searchPlaceholder="Buscar banco…"
               emptyText="Nenhum banco"
               unitLabel="bancos"
             />
+            {/* Documentos (anexos — 0075): conferência dos sócios */}
+            {anexosOk && (
+              <select
+                value={filterDocumento}
+                onChange={(e) => { setFilterDocumento(e.target.value as "" | FiltroDocumento); setPage(1); }}
+                className="h-9 w-40 rounded-lg border border-stone-200 bg-white px-2.5 text-xs"
+                title="Filtrar pelos documentos anexados"
+                aria-label="Filtro de documentos"
+              >
+                <option value="">Todos os documentos</option>
+                <option value="com">Com documento</option>
+                <option value="sem">Sem documento</option>
+                <option value="pago_sem_comprovante">Pago sem comprovante</option>
+              </select>
+            )}
             {/* Tipo de Despesa e Forma de Pagamento (RF 31-jul). A dupla
                 "competência + Cartão de Crédito" é o recorte da FATURA do mês. */}
             <MultiSelect
@@ -2146,7 +2327,30 @@ export function FinanceiroPage() {
                   <option value="banco">Banco</option>
                   <option value="vencimento">Data de vencimento</option>
                   {suportaOrigem && sicrediCorrente && <option value="origem">Origem do recurso</option>}
+                  <option value="descricao">Descrição (trocar texto)</option>
                 </select>
+                {bulkCampo === "descricao" && (
+                  <>
+                    <input
+                      type="text"
+                      value={bulkDe}
+                      onChange={(e) => setBulkDe(e.target.value)}
+                      placeholder="Trocar (ex.: 2026)"
+                      maxLength={200}
+                      className="h-7 w-36 rounded-lg border border-stone-200 px-2 text-xs bg-white"
+                      title="Texto a localizar na descrição dos selecionados (diferencia maiúsculas)"
+                    />
+                    <input
+                      type="text"
+                      value={bulkPara}
+                      onChange={(e) => setBulkPara(e.target.value)}
+                      placeholder="por (ex.: 2027)"
+                      maxLength={200}
+                      className="h-7 w-36 rounded-lg border border-stone-200 px-2 text-xs bg-white"
+                      title="Novo texto (vazio = apagar o trecho)"
+                    />
+                  </>
+                )}
                 {bulkCampo === "status" && (
                   <select
                     value={bulkStatus}
@@ -2348,6 +2552,13 @@ export function FinanceiroPage() {
                         <div className="text-stone-400 text-[10px]">{t.centro_custo_cod}</div>
                       </td>
                       <td className="px-4 py-3 text-stone-700 max-w-[220px] truncate" title={t.descricao ?? ""}>
+                        {(t.anexos_qtd ?? 0) > 0 && (
+                          <button type="button" onClick={() => openEdit(t)}
+                            title={`${t.anexos_qtd} documento${t.anexos_qtd === 1 ? "" : "s"} anexado${t.anexos_qtd === 1 ? "" : "s"} — clique para ver`}
+                            className="mr-1 inline-flex items-center gap-0.5 rounded bg-sky-50 px-1 text-[10px] font-semibold text-sky-700 hover:bg-sky-100 align-middle">
+                            <Paperclip size={11} />{t.anexos_qtd}
+                          </button>
+                        )}
                         {t.descricao || <span className="text-stone-300">—</span>}
                       </td>
                       <td className="px-4 py-3 text-stone-500 text-xs max-w-[160px] truncate" title={t.fornecedor_nome ?? ""}>
@@ -2665,7 +2876,7 @@ export function FinanceiroPage() {
               </Select>
               <p className="text-[11px] text-stone-500 leading-relaxed">
                 <b>Gera o resgate:</b> o sistema lança as duas linhas, a entrada na conta corrente e a saída
-                da conta escolhida, um resgate por dia em cada conta (regras em Configurações → Automações).{" "}
+                da conta escolhida, um resgate por dia de agendamento em cada conta (regras em Configurações → Automações).{" "}
                 <b>Já coberto:</b> para o que o resgate global do 1º dia útil paga, lançado à mão: não gera
                 nada. <b>Saldo da própria conta:</b> para as tarifas.
               </p>
@@ -2692,6 +2903,19 @@ export function FinanceiroPage() {
           <Textarea label="Observação" value={form.observacao} readOnly={!podeEditar}
             onChange={(e) => setForm({ ...form, observacao: e.target.value })}
             rows={2} placeholder="Anotações livres (exceções, regras especiais…)" />
+
+          {/* Documentos (anexos — 0075, pedido da Ana) */}
+          {/* Linha automática (resgate, DL, DV) não recebe documento: o sistema a recria. */}
+          {anexosOk && !salvandoDetalhada && !(editSnapshot && ehLinhaAutomatica(editSnapshot.origem_planilha)) && (
+            <AnexosLancamento
+              origem="empresa"
+              lancamentoId={editId}
+              podeEditar={podeEditar}
+              pendentes={anexosPendentes}
+              onPendentesChange={setAnexosPendentes}
+              onMudou={() => { void fetchData(); }}
+            />
+          )}
 
           <div className="flex gap-3 justify-end pt-2">
             <Button variant="ghost" onClick={guard.requestClose}>{podeEditar ? "Cancelar" : "Fechar"}</Button>
@@ -2818,6 +3042,7 @@ export function FinanceiroPage() {
         scopeType={escopoTipo}
         filtros={filtrosAtuais}
         transacaoIds={Array.from(selectedIds)}
+        tagIds={Array.from(tags.keys())}
         mesReferenciaDefault={competenciaSugerida}
       />
 

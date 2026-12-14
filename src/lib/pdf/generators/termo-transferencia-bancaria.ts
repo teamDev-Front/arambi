@@ -51,7 +51,8 @@ export async function gerarTermoTransferenciaBancaria(d: DadosTermoTransferencia
       const segs = linha.prefixo
         ? [{ text: linha.prefixo }, ...linha.segments]
         : linha.segments;
-      pdf.rich(segs, { lineHeight: 1.35, indentLeft: linha.prefixo ? 16 : 0 });
+      // Justificado e com o mesmo espaçamento do 1º parágrafo (docx 11.12, item 1.5).
+      pdf.rich(segs, { align: "justify", lineHeight: 1.5, indentLeft: linha.prefixo ? 16 : 0 });
     }
   }
 
