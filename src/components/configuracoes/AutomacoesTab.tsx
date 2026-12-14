@@ -6,6 +6,7 @@ import { useToast } from "@/components/ui/Toast";
 import { CopyPlus, Landmark, ListChecks, Loader2, SlidersHorizontal, Users } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { EspelharAnoModal } from "@/components/provisionamento/EspelharAnoModal";
+import { EspelharDlModal } from "@/components/provisionamento/EspelharDlModal";
 import { listarAnosDisponiveis } from "@/lib/queries/provisionamento";
 import { usePermissoes } from "@/components/acessos/PermissoesProvider";
 import {
@@ -638,7 +639,10 @@ function EspelharAnoConfig({ canEdit: podeConfig }: { canEdit: boolean }) {
   // (o RLS de transacoes_empresa barraria de qualquer jeito — revisão de 13-dez).
   const { podeEditar } = usePermissoes();
   const canEdit = podeConfig && podeEditar("financeiro");
+  // DL (Adri, 14-dez): grava no detalhado por sócio — precisa editar a DL.
+  const canEditDl = podeConfig && podeEditar("distribuicao");
   const [aberto, setAberto] = useState(false);
+  const [abertoDl, setAbertoDl] = useState(false);
   const [anos, setAnos] = useState<string[]>([]);
   const anoCorrente = String(new Date().getFullYear());
   useEffect(() => {
@@ -653,14 +657,21 @@ function EspelharAnoConfig({ canEdit: podeConfig }: { canEdit: boolean }) {
       </CardHeader>
       <CardContent className="space-y-3">
         <p className="text-sm text-stone-600 leading-relaxed max-w-xl">
-          Copia as despesas fixas e periódicas de um ano para o seguinte, já provisionadas, sem lançar item por item.
+          Copia as despesas fixas e periódicas do Financeiro, e o detalhado por sócio da Distribuição de Lucro, de um ano
+          para o seguinte, já provisionados, sem lançar item por item.
           Depois, para ajustar as descrições em lote, use no Financeiro: selecione os lançamentos e{" "}
           <b>Alterar… → Descrição</b>.
         </p>
-        <Button variant="outline" size="sm" onClick={() => setAberto(true)} disabled={!canEdit}
-          title={canEdit ? undefined : "Precisa poder editar Configurações e o Financeiro"}>
-          <CopyPlus size={14} /> Espelhar ano
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" size="sm" onClick={() => setAberto(true)} disabled={!canEdit}
+            title={canEdit ? undefined : "Precisa poder editar Configurações e o Financeiro"}>
+            <CopyPlus size={14} /> Espelhar ano — Financeiro
+          </Button>
+          <Button variant="outline" size="sm" onClick={() => setAbertoDl(true)} disabled={!canEditDl}
+            title={canEditDl ? "Copia o detalhado por sócio da Distribuição de Lucro para o ano seguinte" : "Precisa poder editar Configurações e a Distribuição de Lucro"}>
+            <CopyPlus size={14} /> Espelhar ano — Distribuição de Lucro
+          </Button>
+        </div>
         <EspelharAnoModal
           open={aberto}
           onClose={() => setAberto(false)}
@@ -668,6 +679,13 @@ function EspelharAnoConfig({ canEdit: podeConfig }: { canEdit: boolean }) {
           anos={anos.length ? anos : [anoCorrente]}
           onConcluido={() => setAberto(false)}
           podeEditarOverride={canEdit}
+        />
+        <EspelharDlModal
+          open={abertoDl}
+          onClose={() => setAbertoDl(false)}
+          anoOrigem={anos.includes(anoCorrente) ? anoCorrente : (anos[anos.length - 1] ?? anoCorrente)}
+          anos={anos.length ? anos : [anoCorrente]}
+          podeEditar={canEditDl}
         />
       </CardContent>
     </Card>

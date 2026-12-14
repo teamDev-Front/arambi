@@ -17,10 +17,32 @@ import { createClient } from "@/lib/supabase/client";
 import { obterPapeis } from "@/lib/plano/papeis-client";
 import type {
   StatusAramburu,
+  StatusDL,
   TipoDespesa,
   TransacaoEmpresaInsert,
+  TransacaoSocioInsert,
+  TransacaoSocioRow,
 } from "@/types";
 import type { TransacaoEmpresaRich } from "./financeiro";
+
+/**
+ * O Supabase devolve no máximo 1.000 linhas por resposta (13-dez): as leituras
+ * do espelhamento vão de 1.000 em 1.000 — senão, acima disso, a prévia ficaria
+ * incompleta e uma 2ª rodada não veria as cópias já feitas (e duplicaria).
+ */
+async function lerTudo<T>(
+  montar: () => { range: (a: number, b: number) => PromiseLike<{ data: unknown; error: unknown }> },
+): Promise<T[]> {
+  const linhas: T[] = [];
+  for (let de = 0; de < 50000; de += 1000) {
+    const { data, error } = await montar().range(de, de + 999);
+    if (error) throw error;
+    const lote = (data ?? []) as T[];
+    linhas.push(...lote);
+    if (lote.length < 1000) break;
+  }
+  return linhas;
+}
 
 /** Etiqueta que amarra a cópia à origem — é ela que torna a operação repetível. */
 export const espelhoTag = (anoDestino: string, origemId: string) =>
@@ -92,7 +114,7 @@ export async function montarPreviaEspelhamento(opts: EspelhamentoOpcoes): Promis
     return { linhas: [], novas: 0, jaEspelhadas: 0, totalNovas: 0, porMes: [] };
   }
 
-  const { data, error } = await supabase
+  const data = await lerTudo<TransacaoEmpresaRich>(() => supabase
     .from("transacoes_empresa")
     .select(`
       *,
@@ -105,22 +127,18 @@ export async function montarPreviaEspelhamento(opts: EspelhamentoOpcoes): Promis
     .in("tipo_despesa", opts.tipos)
     .lt("valor", 0)                       // só DESPESA: receita se lança quando acontece
     .order("data", { ascending: true })
-    .range(0, 4999);
-  if (error) throw error;
+    .order("id", { ascending: true }));
 
   const excluidas = await contasExcluidas();
-  const candidatas = ((data ?? []) as TransacaoEmpresaRich[]).filter((r) => espelhavel(r, excluidas));
+  const candidatas = data.filter((r) => espelhavel(r, excluidas));
 
   // O que já foi espelhado numa rodada anterior — é o que torna repetir seguro.
-  const { data: jaFeitas, error: e2 } = await supabase
+  const jaFeitas = await lerTudo<{ origem_planilha: string }>(() => supabase
     .from("transacoes_empresa")
     .select("origem_planilha")
     .like("origem_planilha", `espelho:${opts.anoDestino}:%`)
-    .range(0, 9999);
-  if (e2) throw e2;
-  const existentes = new Set(
-    ((jaFeitas ?? []) as { origem_planilha: string }[]).map((r) => r.origem_planilha),
-  );
+    .order("id", { ascending: true }));
+  const existentes = new Set(jaFeitas.map((r) => r.origem_planilha));
 
   const linhas: EspelhamentoLinha[] = candidatas.map((origem) => ({
     origem,
@@ -210,6 +228,142 @@ export async function executarEspelhamento(
       // Erro no meio: o que já entrou fica (e a etiqueta impede duplicar numa
       // nova tentativa). Dizer quantos entraram é mais útil que fingir que nada
       // aconteceu.
+      throw new Error(
+        `${(error as { message?: string }).message ?? String(error)} ` +
+        `(${criados} de ${payloads.length} lançamentos já haviam sido criados — ` +
+        `rode de novo para continuar de onde parou).`,
+      );
+    }
+    criados += data?.length ?? 0;
+  }
+  return { criados, total: payloads.length };
+}
+
+// ============================================================================
+// Espelhamento da DL — detalhado por sócio (Adri, 14-dez-2026: "Do mesmo jeito
+// do fin."). Copia os lançamentos de cada sócio de um ano para o outro, na mesma
+// data, como Provisionado. A linha global da DL no Financeiro vem sozinha: o
+// gatilho do detalhado (SOMASE) monta o provisionado de cada mês.
+// ============================================================================
+
+/** Procedências automáticas do detalhado (venda para sócio, espelhos). */
+const ORIGEM_AUTOMATICA_DL = /^(venda_auto:|venda_taxa_auto:|espelho:)/;
+
+export interface EspelhamentoDlOpcoes {
+  anoOrigem: string;
+  anoDestino: string;
+  /** Códigos de classificação pessoal a copiar (ex.: "1.01"). */
+  classificacoes: string[];
+  status: StatusDL;
+}
+
+export interface EspelhamentoDlLinha {
+  origem: TransacaoSocioRow & { socio?: { nome_completo: string; apelido: string | null } | null };
+  dataDestino: string;
+  vencimentoDestino: string | null;
+  jaExiste: boolean;
+}
+
+export interface EspelhamentoDlPrevia {
+  linhas: EspelhamentoDlLinha[];
+  novas: number;
+  jaEspelhadas: number;
+  totalNovas: number;             // soma (positiva, como no detalhado)
+  porMes: { mes: string; qtd: number; total: number }[];
+}
+
+export async function montarPreviaEspelhamentoDl(opts: EspelhamentoDlOpcoes): Promise<EspelhamentoDlPrevia> {
+  const supabase = createClient();
+  if (opts.classificacoes.length === 0) {
+    return { linhas: [], novas: 0, jaEspelhadas: 0, totalNovas: 0, porMes: [] };
+  }
+  const origem = await lerTudo<EspelhamentoDlLinha["origem"]>(() => supabase
+    .from("transacoes_socio")
+    .select("*, socio:socios(nome_completo, apelido)")
+    .gte("data", `${opts.anoOrigem}-01-01`)
+    .lte("data", `${opts.anoOrigem}-12-31`)
+    .in("classificacao_pessoal", opts.classificacoes)
+    .order("data", { ascending: true })
+    .order("id", { ascending: true }));
+  const candidatas = origem.filter((r) =>
+    !(r.origem_planilha && ORIGEM_AUTOMATICA_DL.test(r.origem_planilha)) && Number(r.valor) !== 0);
+
+  const jaFeitas = await lerTudo<{ origem_planilha: string }>(() => supabase
+    .from("transacoes_socio")
+    .select("origem_planilha")
+    .like("origem_planilha", `espelho:${opts.anoDestino}:%`)
+    .order("id", { ascending: true }));
+  const existentes = new Set(jaFeitas.map((r) => r.origem_planilha));
+
+  const linhas: EspelhamentoDlLinha[] = candidatas.map((o) => ({
+    origem: o,
+    dataDestino: mesmaDataNoAno(o.data, opts.anoDestino),
+    vencimentoDestino: o.data_vencimento_despesa ? mesmaDataNoAno(o.data_vencimento_despesa, opts.anoDestino) : null,
+    jaExiste: existentes.has(espelhoTag(opts.anoDestino, o.id)),
+  }));
+
+  const porMesMap = new Map<string, { qtd: number; total: number }>();
+  let totalNovas = 0;
+  let novas = 0;
+  for (const l of linhas) {
+    if (l.jaExiste) continue;
+    novas += 1;
+    const v = Number(l.origem.valor);
+    totalNovas += v;
+    const mes = l.dataDestino.slice(0, 7);
+    const acc = porMesMap.get(mes) ?? { qtd: 0, total: 0 };
+    acc.qtd += 1;
+    acc.total += v;
+    porMesMap.set(mes, acc);
+  }
+  return {
+    linhas,
+    novas,
+    jaEspelhadas: linhas.length - novas,
+    totalNovas,
+    porMes: Array.from(porMesMap, ([mes, x]) => ({ mes, ...x })).sort((a, b) => a.mes.localeCompare(b.mes)),
+  };
+}
+
+/**
+ * Grava as cópias do detalhado. Não copia a Data do Repasse (definida na hora de
+ * consolidar) nem o vínculo com o repasse. O vencimento da despesa anda um ano.
+ */
+export async function executarEspelhamentoDl(
+  opts: EspelhamentoDlOpcoes,
+  previa: EspelhamentoDlPrevia,
+): Promise<EspelhamentoResultado> {
+  const supabase = createClient();
+  const alvo = previa.linhas.filter((l) => !l.jaExiste);
+  if (alvo.length === 0) return { criados: 0, total: 0 };
+
+  const payloads: TransacaoSocioInsert[] = alvo.map(({ origem, dataDestino, vencimentoDestino }) => ({
+    data: dataDestino,
+    socio_id: origem.socio_id,
+    classificacao_pessoal: origem.classificacao_pessoal,
+    descricao: origem.descricao,
+    conta_bancaria_socio_id: origem.conta_bancaria_socio_id,
+    conta_bancaria_socio_nome: origem.conta_bancaria_socio_nome,
+    valor: origem.valor,
+    data_vencimento: null,
+    data_vencimento_despesa: vencimentoDestino,
+    status: opts.status,
+    observacao:
+      `Espelhado do lançamento de ${origem.data.split("-").reverse().join("/")} ` +
+      `na virada de ${opts.anoOrigem} para ${opts.anoDestino}. Revise valor e vencimento.` +
+      (origem.observacao ? `\n\n${origem.observacao}` : ""),
+    origem_planilha: espelhoTag(opts.anoDestino, origem.id),
+    created_by: null,
+  }));
+
+  let criados = 0;
+  const LOTE = 100;
+  for (let i = 0; i < payloads.length; i += LOTE) {
+    const { data, error } = await supabase
+      .from("transacoes_socio")
+      .insert(payloads.slice(i, i + LOTE))
+      .select("id");
+    if (error) {
       throw new Error(
         `${(error as { message?: string }).message ?? String(error)} ` +
         `(${criados} de ${payloads.length} lançamentos já haviam sido criados — ` +

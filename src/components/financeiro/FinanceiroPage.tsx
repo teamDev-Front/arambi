@@ -73,7 +73,6 @@ import {
   substituirDescricaoEmMassa,
   restaurarDescricoes,
   resumirContasPagas,
-  ehLinhaAutomatica,
   type CampoEmMassa,
   ORIGEM_SALDO_DA_CONTA,
   criarTransacoesSemSaldoInvest,
@@ -2905,8 +2904,10 @@ export function FinanceiroPage() {
             rows={2} placeholder="Anotações livres (exceções, regras especiais…)" />
 
           {/* Documentos (anexos — 0075, pedido da Ana) */}
-          {/* Linha automática (resgate, DL, DV) não recebe documento: o sistema a recria. */}
-          {anexosOk && !salvandoDetalhada && !(editSnapshot && ehLinhaAutomatica(editSnapshot.origem_planilha)) && (
+          {/* Linha que o sistema apaga e recria (resgate, provisionado da DL, saldo DV)
+              não recebe documento — mesma regra da rota /api/anexos. Repasse da DL e
+              receita de venda mantêm o id, então aceitam (ex.: comprovante do repasse). */}
+          {anexosOk && !salvandoDetalhada && !/^(auto:|dl_auto:|dv_auto)/.test(editSnapshot?.origem_planilha ?? "") && (
             <AnexosLancamento
               origem="empresa"
               lancamentoId={editId}
