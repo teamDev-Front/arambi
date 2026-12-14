@@ -1184,13 +1184,14 @@ export async function listarClassificacoes(
     .sort((a, b) => compararCodigo(a.codigo, b.codigo));
 }
 
-export async function listarContasEmpresa(): Promise<ContaBancariaEmpresaRow[]> {
+export async function listarContasEmpresa(
+  /** Filtro e banco gravado em lançamento antigo (14-dez): as inativas entram — a tela marca. */
+  incluirInativas = false,
+): Promise<ContaBancariaEmpresaRow[]> {
   const supabase = createClient();
-  const { data, error } = await supabase
-    .from("contas_bancarias_empresa")
-    .select("*")
-    .eq("ativa", true)
-    .order("ordem");
+  let q = supabase.from("contas_bancarias_empresa").select("*");
+  if (!incluirInativas) q = q.eq("ativa", true);
+  const { data, error } = await q.order("ordem");
   if (error) throw error;
   return data as ContaBancariaEmpresaRow[];
 }

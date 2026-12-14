@@ -1076,11 +1076,16 @@ export function DistribuicaoPage() {
   // NOVO já preenchido; ajusta o que precisar e salva.
   function openDuplicate(row: TransacaoSocioRich) {
     setEditRow(null);
+    // Conta inativa não vai para o lançamento novo (14-dez): a cópia levava o id
+    // escondido e a tela mostrava "—".
+    const contaInativa = row.conta_bancaria_socio_id
+      ? contasTodas.find((c) => c.id === row.conta_bancaria_socio_id && !c.ativa)
+      : undefined;
     setForm({
       socio_id: row.socio_id,
       classificacao_pessoal: row.classificacao_pessoal,
       descricao: row.descricao,
-      conta_bancaria_socio_id: row.conta_bancaria_socio_id ?? "",
+      conta_bancaria_socio_id: contaInativa ? "" : (row.conta_bancaria_socio_id ?? ""),
       competencia: row.mes_referencia,
       data_vencimento: row.data_vencimento ?? "",
       data_vencimento_despesa: row.data_vencimento_despesa ?? "",
@@ -1089,7 +1094,11 @@ export function DistribuicaoPage() {
       observacao: row.observacao ?? "",
     });
     setModalOpen(true);
-    toast.info("Copiando lançamento", "Revise os campos (ex.: descrição e competência) e clique em Adicionar.");
+    if (contaInativa) {
+      toast.warning("Escolha a conta destino", `A conta ${contaInativa.nome} está inativa e não foi copiada. Escolha a conta destino deste novo lançamento e clique em Adicionar.`);
+    } else {
+      toast.info("Copiando lançamento", "Revise os campos (ex.: descrição e competência) e clique em Adicionar.");
+    }
   }
 
   async function handleSave() {
@@ -2090,6 +2099,17 @@ export function DistribuicaoPage() {
                 onChange={(e) => setForm({ ...form, conta_bancaria_socio_id: e.target.value })}>
                 <option value="">—</option>
                 {contasSocio.map((c) => <option key={c.id} value={c.id}>{c.nome}</option>)}
+                {/* Conta gravada que foi inativada depois (ex.: Bradesco antigo): sem
+                    esta opção o select mostrava "—" e parecia que a conta tinha sumido. */}
+                {form.conta_bancaria_socio_id && !contasSocio.some((c) => c.id === form.conta_bancaria_socio_id) && (() => {
+                  const c = contasTodas.find((x) => x.id === form.conta_bancaria_socio_id);
+                  const nome = c?.nome ?? editRow?.conta_bancaria_socio_nome ?? "Conta";
+                  return (
+                    <option value={form.conta_bancaria_socio_id}>
+                      {nome}{c && c.ativa ? "" : " (inativa)"}
+                    </option>
+                  );
+                })()}
               </Select>
               <Input label="Valor (R$) *" type="number" step="0.01" min="0" value={form.valor} disabled={!podeEditar}
                 onChange={(e) => setForm({ ...form, valor: e.target.value })} />

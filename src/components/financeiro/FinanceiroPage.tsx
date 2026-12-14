@@ -303,7 +303,11 @@ export function FinanceiroPage() {
 
   // ---- lookups (carregados uma vez) ----
   const [classificacoes, setClassificacoes] = useState<ClassificacaoFinanceiraRow[]>([]);
-  const [bancos, setBancos] = useState<ContaBancariaEmpresaRow[]>([]);
+  // Todas as contas (ativas + inativas): o filtro e o banco gravado em lançamento
+  // antigo precisam das inativas (SICREDINVEST, Fundo…). `bancos` = só as ativas,
+  // que seguem valendo para todo lançamento novo e para as regras da tela.
+  const [bancosTodos, setBancosTodos] = useState<ContaBancariaEmpresaRow[]>([]);
+  const bancos = useMemo(() => bancosTodos.filter((b) => b.ativa), [bancosTodos]);
   // Origem do recurso (0068): a coluna existe? E a conta padrão dos resgates,
   // que dá nome à opção "resgate automático".
   const [suportaOrigem, setSuportaOrigem] = useState(false);
@@ -544,6 +548,16 @@ export function FinanceiroPage() {
   // Aplicação automática (Adri, 30-out): saída da conta corrente em Aplicações
   // Financeiras pergunta "Aplicar em qual conta?" e o banco gera a entrada.
   const contaDoForm = bancos.find((b) => b.id === form.conta_bancaria_id);
+  const bancoInativoDoForm = form.conta_bancaria_id && !contaDoForm
+    ? bancosTodos.find((b) => b.id === form.conta_bancaria_id)
+    : undefined;
+  // Nome de uma conta que não está nas opções do select (inativada, ou fora da
+  // lista daquele campo): "(inativa)" só quando ela está mesmo inativa.
+  const rotuloContaFora = (id: string) => {
+    const b = bancosTodos.find((x) => x.id === id);
+    if (!b) return { nome: "Conta removida", inativa: true };
+    return { nome: `${b.apelido?.trim() || b.nome}${b.ativa ? "" : " (inativa)"}`, inativa: !b.ativa };
+  };
   const ehAplicacaoCorrente = suportaAplicacao
     && form.centro_custo_cod === papeis.aplicacoes_financeiras
     && Number(form.valor) < 0
@@ -985,7 +999,7 @@ export function FinanceiroPage() {
     }
     if (filterBanco.length) {
       f.push(`Banco: ${filterBanco.map((id) => {
-        const b = bancos.find((x) => x.id === id);
+        const b = bancosTodos.find((x) => x.id === id);
         return b?.apelido ?? b?.nome ?? id;
       }).join(", ")}`);
     }
@@ -1019,7 +1033,7 @@ export function FinanceiroPage() {
     return { titulo: "Relatório de Lançamentos Financeiros", escopo, filtros: f };
   }, [search, filterCompetencias, filterStatus, filterContaContabil, filterCentroCusto, filterBanco,
       filterTipoDespesa, filterFormaPgto, filterDataDe, filterDataAte, filterEmissaoDe, filterEmissaoAte,
-      filterSoNegativos, filterValorMin, filterValorMax, selectedIds, filtroN2, filtroN3, bancos,
+      filterSoNegativos, filterValorMin, filterValorMax, selectedIds, filtroN2, filtroN3, bancosTodos,
       mostrarSoTagueados, tags, filterDocumento]);
 
   /**
@@ -1064,8 +1078,8 @@ export function FinanceiroPage() {
   // ---- effects ----
   // lookups
   useEffect(() => {
-    Promise.all([listarClassificacoes(), listarContasEmpresa(), listarFornecedores()])
-      .then(([cf, cb, forn]) => { setClassificacoes(cf); setBancos(cb); setFornecedores(forn); })
+    Promise.all([listarClassificacoes(), listarContasEmpresa(true), listarFornecedores()])
+      .then(([cf, cb, forn]) => { setClassificacoes(cf); setBancosTodos(cb); setFornecedores(forn); })
       .catch((e: unknown) =>
         toast.error("Erro carregando cadastros", (e as Error).message ?? String(e))
       );
@@ -1177,9 +1191,20 @@ export function FinanceiroPage() {
     setEditId(null);
     setEditSnapshot(null);
     setTipoSaida("global");
-    setForm(rowToForm(row));
+    // Banco inativo não vai para o lançamento novo (14-dez): a cópia levava o id
+    // escondido — a tela mostrava "—" e o novo caía numa conta fora dos saldos.
+    const novo = rowToForm(row);
+    const inativo = novo.conta_bancaria_id
+      ? bancosTodos.find((b) => b.id === novo.conta_bancaria_id && !b.ativa)
+      : undefined;
+    if (inativo) novo.conta_bancaria_id = "";
+    setForm(novo);
     setModalOpen(true);
-    toast.info("Duplicando lançamento", "Revise os campos (ex.: descrição) e clique em Adicionar.");
+    if (inativo) {
+      toast.warning("Escolha o banco", `O banco ${inativo.apelido?.trim() || inativo.nome} está inativo e não foi copiado. Escolha o banco deste novo lançamento e clique em Adicionar.`);
+    } else {
+      toast.info("Duplicando lançamento", "Revise os campos (ex.: descrição) e clique em Adicionar.");
+    }
   }
 
   // Documentos escolhidos ANTES de salvar um lançamento novo: sobem depois que
@@ -2100,7 +2125,7 @@ export function FinanceiroPage() {
               className="w-36"
               value={filterBanco}
               onChange={(v) => { setFilterBanco(v); setPage(1); }}
-              options={opcoesFiltro(bancos.map((b) => ({ value: b.id, label: b.apelido ?? b.nome, inativo: !b.ativa })))}
+              options={opcoesFiltro(bancosTodos.map((b) => ({ value: b.id, label: b.apelido ?? b.nome, inativo: !b.ativa })))}
               placeholder="Todos os bancos"
               searchPlaceholder="Buscar banco…"
               emptyText="Nenhum banco"
@@ -2796,6 +2821,11 @@ export function FinanceiroPage() {
                 onChange={(e) => setForm({ ...form, conta_bancaria_id: e.target.value })}>
                 <option value="">—</option>
                 {bancos.map((b) => <option key={b.id} value={b.id}>{b.apelido ?? b.nome}</option>)}
+                {/* Banco gravado que foi inativado depois (SICREDINVEST, Fundo…): sem
+                    esta opção o select mostrava "—" e parecia que o banco tinha sumido. */}
+                {bancoInativoDoForm && (
+                  <option value={bancoInativoDoForm.id}>{bancoInativoDoForm.apelido ?? bancoInativoDoForm.nome} (inativa)</option>
+                )}
               </Select>
               <Select label="Obs. Obra" value={form.obs_obra} disabled={!podeEditar}
                 onChange={(e) => setForm({ ...form, obs_obra: e.target.value as ObsObra })}>
@@ -2842,7 +2872,7 @@ export function FinanceiroPage() {
                   <option key={b.id} value={b.id}>{b.apelido || b.nome}</option>
                 ))}
                 {form.aplicar_em && !contasParaAplicar.some((b) => b.id === form.aplicar_em) && (
-                  <option value={form.aplicar_em}>Conta inativa</option>
+                  <option value={form.aplicar_em}>{rotuloContaFora(form.aplicar_em).nome} — não gera a entrada</option>
                 )}
               </Select>
               <p className="text-[11px] text-stone-500 leading-relaxed">
@@ -2868,8 +2898,10 @@ export function FinanceiroPage() {
                 {form.origem_recurso && !opcoesOrigem.some((o) => o.value === form.origem_recurso) && (
                   <option value={form.origem_recurso}>
                     {form.origem_recurso.startsWith(PREFIXO_ORIGEM_COBERTA)
-                      ? "Já coberto por resgate lançado (não gera)"
-                      : "Conta inativa — resgate na conta padrão"}
+                      ? `${rotuloContaFora(form.origem_recurso.slice(PREFIXO_ORIGEM_COBERTA.length)).nome} — ${rotulosOrigem.coberto}`
+                      : rotuloContaFora(form.origem_recurso).inativa
+                        ? `${rotuloContaFora(form.origem_recurso).nome} — resgate na conta padrão`
+                        : `${rotuloContaFora(form.origem_recurso).nome} — ${rotulosOrigem.geraConta}`}
                   </option>
                 )}
               </Select>
