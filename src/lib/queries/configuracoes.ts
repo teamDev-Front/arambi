@@ -484,6 +484,9 @@ export const CONFIG_DL_RESGATE = {
   dataRegra: "dl_resgate_data_regra",
 } as const;
 
+/** Forma de pagamento das 3 linhas do repasse da DL (0076): "pix" (padrão) | "transferencia". */
+export const CONFIG_DL_FORMA_REPASSE = "dl_repasse_forma_pgto";
+
 /**
  * Textos das opções da Origem do recurso (0074, docx 11.12 item 1.7). Vazio =
  * texto padrão. O nome da conta continua vindo do apelido em Bancos.

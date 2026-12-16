@@ -35,6 +35,7 @@ import {
   Tag, X, ListChecks, BarChart3, Layers, Scale, CheckCircle2, Paperclip,
 } from "lucide-react";
 import { BancoDetalheModal } from "@/components/dashboard/BancoDetalheModal";
+import { ResumoCardModal, type ResumoCard } from "@/components/financeiro/ResumoCardModal";
 import { AnexosLancamento, type AnexoPendente } from "@/components/anexos/AnexosLancamento";
 import { enviarAnexo, suportaAnexos } from "@/lib/queries/anexos";
 import { formatCurrency, formatDate } from "@/lib/utils/format";
@@ -464,6 +465,8 @@ export function FinanceiroPage() {
   const [dvOpen, setDvOpen] = useState(false);
   // Clique no banco abre os últimos lançamentos dele, como na Home (docx 11.12, item 1.2).
   const [bancoModal, setBancoModal] = useState<SaldoAtualBanco | null>(null);
+  // Resumo do card clicado (16-dez): abre por cima, com a lista já filtrada embaixo.
+  const [resumoCard, setResumoCard] = useState<ResumoCard | null>(null);
   // Card "Contas pagas" (docx 11.12, item 1.8): saídas Pago da competência escolhida.
   const [contasPagas, setContasPagas] = useState<{ qtd: number; total: number } | null>(null);
   // Tela de seleção de campos da exportação (RF 31-jul).
@@ -653,7 +656,7 @@ export function FinanceiroPage() {
   const statusAtivos = useMemo(() => statusEntries.filter((e) => e.ativo), [statusEntries]);
 
   // Cards de vencimento no topo (ajuste 24-jul — substituem os KPIs "da página").
-  // Clicar num card espelha o recorte dele nos filtros da tabela.
+  // Clicar num card abre o resumo (16-dez) e espelha o recorte dele nos filtros da tabela.
   //
   // 17-ago-2026: o antigo "A pagar até 31/08" virou DOIS cards, porque ele
   // misturava as duas leituras da planilha e escondia justamente a diferença
@@ -673,58 +676,73 @@ export function FinanceiroPage() {
     return [
       {
         key: "atraso" as IndicadorKey,
-        label: "Contas em atraso",
+        label: "Contas em Atraso",
+        titulo: "Contas em Atraso",
+        subtitulo: "Relação de lançamentos vencidos",
+        rotuloTotal: "Total em atraso",
+        vazio: "Nenhum lançamento em atraso.",
         unidade: "conta",
         icon: <AlertTriangle size={15} />,
         iconClass: "bg-red-50 text-red-600",
-        labelClass: "text-red-700",
         valorClass: "text-red-600",
         ...indicadores.emAtraso,
-        help: `Tudo em aberto (programação bancária e provisionados) vencido antes de hoje (${hojeFmt}). Só o lado que SAI: num resgate, a linha negativa da conta de investimento. Clique para ver esses lançamentos na tabela.`,
+        help: `Tudo em aberto (programação bancária e provisionados) vencido antes de hoje (${hojeFmt}). Só o lado que SAI: num resgate, a linha negativa da conta de investimento. Clique para ver o resumo e filtrar a lista.`,
       },
       {
         key: "hoje" as IndicadorKey,
-        label: "Vencem hoje",
+        label: "Vencem Hoje",
+        titulo: "Vencem Hoje",
+        subtitulo: `Relação de lançamentos com vencimento em ${hojeFmt}`,
+        rotuloTotal: "Total de hoje",
+        vazio: "Nenhum lançamento vence hoje.",
         unidade: "conta",
         icon: <CalendarClock size={15} />,
         iconClass: "bg-orange-50 text-orange-600",
-        labelClass: "text-orange-700",
         valorClass: "text-orange-600",
         ...indicadores.vencemHoje,
-        help: `Tudo em aberto que vence hoje (${hojeFmt}) — inclui os A resgatar do dia, pelo valor NEGATIVO da conta de investimento (marcar o resgate lá atualiza sozinho o lado positivo do Sicredi). Clique para ver na tabela.`,
+        help: `Tudo em aberto que vence hoje (${hojeFmt}) — inclui os A resgatar do dia, pelo valor NEGATIVO da conta de investimento (marcar o resgate lá atualiza sozinho o lado positivo do Sicredi). Clique para ver o resumo e filtrar a lista.`,
       },
       {
         key: "programacao" as IndicadorKey,
-        label: `Programação bancária até ${ateDia}`,
+        label: `Programação até ${ateDia}`,
+        titulo: `Programação Bancária até ${ateDia}`,
+        subtitulo: "O que já foi ao banco: A pagar, A repassar, A aplicar e A resgatar",
+        rotuloTotal: "Total programado",
+        vazio: "Nenhum lançamento na programação bancária.",
         unidade: "conta",
         icon: <CalendarDays size={15} />,
         iconClass: "bg-red-50 text-red-600",
-        labelClass: "text-red-700",
         valorClass: "text-red-600",
         ...indicadores.programacaoBancariaAteFimDoMes,
-        help: `O que já foi ao banco e vence de hoje até ${fimFmt}: A pagar, A repassar, A aplicar e A resgatar (o negativo da conta de investimento). As atrasadas ficam no card "Contas em atraso". Clique para ver na tabela.`,
+        help: `O que já foi ao banco e vence de hoje até ${fimFmt}: A pagar, A repassar, A aplicar e A resgatar (o negativo da conta de investimento). As atrasadas ficam no card "Contas em atraso". Clique para ver o resumo e filtrar a lista.`,
       },
       {
         key: "provisionado" as IndicadorKey,
         label: `Provisionado até ${ateDia}`,
+        titulo: `Provisionado até ${ateDia}`,
+        subtitulo: "O que ainda é programação e pode mudar",
+        rotuloTotal: "Total provisionado",
+        vazio: "Nenhum lançamento provisionado.",
         unidade: "conta",
         icon: <CalendarDays size={15} />,
         iconClass: "bg-amber-50 text-amber-700",
-        labelClass: "text-amber-700",
         valorClass: "text-amber-700",
         ...indicadores.provisionadoAteFimDoMes,
-        help: `O que ainda é programação e pode mudar, vencendo de hoje até ${fimFmt}: Provisionado, Aplicação, Resgate, Provisionado DV e Provisionado DL. Clique para ver na tabela.`,
+        help: `O que ainda é programação e pode mudar, vencendo de hoje até ${fimFmt}: Provisionado, Aplicação, Resgate, Provisionado DV e Provisionado DL. Clique para ver o resumo e filtrar a lista.`,
       },
       {
         key: "receber" as IndicadorKey,
-        label: `A receber até ${ateDia}`,
+        label: `A Receber até ${ateDia}`,
+        titulo: `A Receber até ${ateDia}`,
+        subtitulo: "Recebimentos em aberto, inclusive os atrasados",
+        rotuloTotal: "Total a receber",
+        vazio: "Nenhum recebimento em aberto.",
         unidade: "recebimento",
         icon: <TrendingUp size={15} />,
         iconClass: "bg-emerald-50 text-emerald-600",
-        labelClass: "text-emerald-700",
         valorClass: "text-emerald-600",
         ...indicadores.aReceberAteFimDoMes,
-        help: `Apenas os A RECEBER com vencimento até ${fimFmt} — inclui os atrasados. Os A resgatar saíram daqui (17-ago): eles aparecem em "Vencem hoje" e "Programação bancária", pelo valor negativo da conta de investimento. Clique para ver na tabela.`,
+        help: `Apenas os A RECEBER com vencimento até ${fimFmt} — inclui os atrasados. Os A resgatar saíram daqui (17-ago): eles aparecem em "Vencem hoje" e "Programação bancária", pelo valor negativo da conta de investimento. Clique para ver o resumo e filtrar a lista.`,
       },
     ];
   }, [indicadores]);
@@ -760,49 +778,58 @@ export function FinanceiroPage() {
     setPage(1);
   }
 
-  function aplicarFiltroIndicador(key: IndicadorKey) {
-    if (!indicadores) return;
-    // Zera os filtros e aplica só o recorte do card — a tabela espelha o número.
-    limparTodosFiltros();
-    const { hoje, fimDoMes } = indicadores;
+  // Recorte de cada card. A lista da tela e o resumo usam ESTE mesmo objeto: os
+  // dois mostram sempre os lançamentos que o número do card contou.
+  function filtrosDoCard(key: IndicadorKey, ind: IndicadoresVencimentos): ListarTransacoesFiltros {
+    const { hoje, fimDoMes } = ind;
     const emAberto = [...STATUS_PROGRAMACAO_BANCARIA, ...STATUS_PROVISIONADO];
-    if (key === "atraso") {
-      setFilterStatus(emAberto);
-      setFilterSoNegativos(true);
-      setFilterDataDe("");
-      setFilterDataAte(isoAddDias(hoje, -1));
-    } else if (key === "hoje") {
-      setFilterStatus(emAberto);
-      setFilterSoNegativos(true);
-      setFilterDataDe(hoje);
-      setFilterDataAte(hoje);
-    } else if (key === "programacao") {
-      setFilterStatus([...STATUS_PROGRAMACAO_BANCARIA]);
-      setFilterSoNegativos(true);
-      setFilterDataDe(hoje);
-      setFilterDataAte(fimDoMes);
-    } else if (key === "provisionado") {
-      setFilterStatus([...STATUS_PROVISIONADO]);
-      setFilterSoNegativos(true);
-      setFilterDataDe(hoje);
-      setFilterDataAte(fimDoMes);
-    } else {
-      setFilterStatus([...STATUS_ENTRADA_PENDENTE]);
-      setFilterDataDe("");
-      setFilterDataAte(fimDoMes);
-    }
+    if (key === "atraso") return { status: emAberto, somenteNegativos: true, dataAte: isoAddDias(hoje, -1) };
+    if (key === "hoje") return { status: emAberto, somenteNegativos: true, dataDe: hoje, dataAte: hoje };
+    if (key === "programacao") return { status: [...STATUS_PROGRAMACAO_BANCARIA], somenteNegativos: true, dataDe: hoje, dataAte: fimDoMes };
+    if (key === "provisionado") return { status: [...STATUS_PROVISIONADO], somenteNegativos: true, dataDe: hoje, dataAte: fimDoMes };
+    return { status: [...STATUS_ENTRADA_PENDENTE], dataAte: fimDoMes };
+  }
+
+  // Zera os filtros e aplica só o recorte do card — a tabela espelha o número.
+  function aplicarFiltrosDoCard(f: ListarTransacoesFiltros, competencias: string[] = []) {
+    limparTodosFiltros();
+    setFilterCompetencias(competencias);
+    setFilterStatus([f.status ?? []].flat());
+    setFilterSoNegativos(!!f.somenteNegativos);
+    setFilterDataDe(f.dataDe ?? "");
+    setFilterDataAte(f.dataAte ?? "");
     setPage(1);
+  }
+
+  function abrirCardIndicador(c: (typeof indicadorCards)[number]) {
+    if (!indicadores) return;
+    const filtros = filtrosDoCard(c.key, indicadores);
+    aplicarFiltrosDoCard(filtros);
+    setResumoCard({
+      key: c.key, titulo: c.titulo, subtitulo: c.subtitulo, rotuloTotal: c.rotuloTotal, vazio: c.vazio,
+      rotuloQtd: c.unidade === "conta" ? "Qtd. de contas" : "Qtd. de recebimentos",
+      icon: c.icon, iconClass: c.iconClass, valorClass: c.valorClass, qtd: c.qtd, total: c.total, filtros,
+    });
   }
 
   // "Contas pagas" segue a competência do topo: o clique mantém a competência e
   // filtra só as saídas Pagas (o número do card = a tabela).
-  function aplicarFiltroContasPagas() {
+  const competenciaContasPagas = filterCompetencias.length === 0 ? "Todas"
+    : filterCompetencias.length === 1 ? mesHumano(filterCompetencias[0]) : `${filterCompetencias.length} meses`;
+  function abrirContasPagas() {
     const competencias = filterCompetencias;
-    limparTodosFiltros();
-    setFilterCompetencias(competencias);
-    setFilterStatus(["pago"]);
-    setFilterSoNegativos(true);
-    setPage(1);
+    const filtros: ListarTransacoesFiltros = {
+      status: ["pago"], somenteNegativos: true, mesReferencia: competencias.length ? competencias : undefined,
+    };
+    aplicarFiltrosDoCard(filtros, competencias);
+    if (!contasPagas) return; // número ainda carregando: filtra a lista, sem resumo pela metade
+    setResumoCard({
+      key: "pagas", titulo: `Contas Pagas (${competenciaContasPagas})`,
+      subtitulo: competencias.length ? `Saídas pagas na competência ${competencias.map(mesHumano).join(", ")}` : "Saídas pagas em todas as competências",
+      rotuloTotal: "Total pago", rotuloQtd: "Qtd. de contas", vazio: "Nenhuma conta paga nesta competência.",
+      icon: <CheckCircle2 size={18} />, iconClass: "bg-emerald-50 text-emerald-600", valorClass: "text-emerald-700",
+      qtd: contasPagas.qtd, total: Math.abs(contasPagas.total), filtros,
+    });
   }
 
   // ---- seleção (RF-FIN-09) ----
@@ -1868,63 +1895,49 @@ export function FinanceiroPage() {
         </div>
       )}
 
-      {/* Indicadores de vencimento — foto global dos lançamentos em aberto (ajuste 24-jul) */}
+      {/* Cards do topo (16-dez): só o rótulo e a quantidade — no notebook o valor saía
+          cortado. Total e relação ficam no resumo que abre no clique. A grade segue a
+          largura da ÁREA (container), não a da tela: o menu lateral abre e fecha. */}
       {indicadores && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 2xl:grid-cols-7 gap-3">
+        <div className="@container">
+        <div className="grid grid-cols-2 @2xl:grid-cols-4 @5xl:grid-cols-7 gap-3">
           {indicadorCards.map((c) => (
             <button
               key={c.key}
               type="button"
-              onClick={() => aplicarFiltroIndicador(c.key)}
-              title={c.help}
-              className="rounded-xl border border-stone-200 bg-white shadow-sm px-3.5 py-2.5 flex items-center gap-3 text-left transition-colors hover:border-stone-300 hover:bg-stone-50 cursor-pointer"
+              onClick={() => abrirCardIndicador(c)}
+              title={`${formatCurrency(c.total)} · ${c.help}`}
+              className="rounded-xl border border-stone-200 bg-white shadow-sm px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors hover:border-stone-300 hover:bg-stone-50 cursor-pointer"
             >
-              <span className={`h-8 w-8 shrink-0 rounded-full flex items-center justify-center ${c.iconClass}`}>
+              <span className={`h-8 w-8 shrink-0 rounded-lg flex items-center justify-center ${c.iconClass}`}>
                 {c.icon}
               </span>
-              <span className="leading-tight min-w-0">
-                <p className={`text-[10px] font-semibold uppercase tracking-wide truncate ${c.labelClass}`}>
-                  {c.label}
-                </p>
-                <p className="text-sm font-bold tabular-nums text-stone-800 whitespace-nowrap">
-                  {c.qtd}{" "}
-                  <span className="font-normal text-stone-400">
-                    {c.unidade}{c.qtd === 1 ? "" : "s"} ·
-                  </span>{" "}
-                  <span className={c.valorClass}>{formatCurrency(c.total)}</span>
-                </p>
+              <span className="min-w-0 leading-tight">
+                <span className="block text-[11px] font-semibold text-stone-800">{c.label}</span>
+                <span className="block text-base font-bold tabular-nums text-stone-900">{c.qtd}</span>
               </span>
             </button>
           ))}
 
-          {/* Contas pagas (docx 11.12, item 1.8) — segue a competência do topo.
-              7 cards: numa linha em tela grande; no notebook, duas linhas. */}
+          {/* Contas pagas (docx 11.12, item 1.8) — segue a competência do topo. */}
           <button
             type="button"
-            onClick={aplicarFiltroContasPagas}
-            title={`Saídas com status Pago ${filterCompetencias.length ? `na competência ${filterCompetencias.map(mesHumano).join(", ")}` : "em todas as competências"}. Acompanha o filtro Competência lá em cima. Clique para ver na tabela.`}
-            className="rounded-xl border border-stone-200 bg-white shadow-sm px-3.5 py-2.5 flex items-center gap-3 text-left transition-colors hover:border-stone-300 hover:bg-stone-50 cursor-pointer"
+            onClick={abrirContasPagas}
+            title={`Saídas com status Pago ${filterCompetencias.length ? `na competência ${filterCompetencias.map(mesHumano).join(", ")}` : "em todas as competências"}${contasPagas ? `: ${formatCurrency(Math.abs(contasPagas.total))}` : ""}. Acompanha o filtro Competência lá em cima. Clique para ver o resumo e filtrar a lista.`}
+            className="rounded-xl border border-stone-200 bg-white shadow-sm px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors hover:border-stone-300 hover:bg-stone-50 cursor-pointer"
           >
-            <span className="h-8 w-8 shrink-0 rounded-full flex items-center justify-center bg-emerald-50 text-emerald-600">
+            <span className="h-8 w-8 shrink-0 rounded-lg flex items-center justify-center bg-emerald-50 text-emerald-600">
               <CheckCircle2 size={15} />
             </span>
-            <span className="leading-tight min-w-0">
-              <p className="text-[10px] font-semibold uppercase tracking-wide truncate text-emerald-700">
-                Contas pagas · {filterCompetencias.length === 0 ? "todas" : filterCompetencias.length === 1 ? mesHumano(filterCompetencias[0]) : `${filterCompetencias.length} meses`}
-              </p>
-              <p className="text-sm font-bold tabular-nums text-stone-800 whitespace-nowrap">
-                {contasPagas === null ? <Loader2 size={13} className="inline-block animate-spin text-stone-300" /> : (
-                  <>
-                    {contasPagas.qtd}{" "}
-                    <span className="font-normal text-stone-400">conta{contasPagas.qtd === 1 ? "" : "s"} ·</span>{" "}
-                    <span className="text-emerald-700">{formatCurrency(Math.abs(contasPagas.total))}</span>
-                  </>
-                )}
-              </p>
+            <span className="min-w-0 leading-tight">
+              <span className="block text-[11px] font-semibold text-stone-800">Contas Pagas ({competenciaContasPagas})</span>
+              <span className="block text-base font-bold tabular-nums text-stone-900">
+                {contasPagas === null ? <Loader2 size={13} className="inline-block animate-spin text-stone-300" /> : contasPagas.qtd}
+              </span>
             </span>
           </button>
 
-          {/* Despesa Variável (RF 31-jul) — 5º card, estreito como os demais.
+          {/* Despesa Variável (RF 31-jul) — aqui o número é o saldo, não uma quantidade.
               Clique abre o histórico mensal do ano. */}
           <button
             type="button"
@@ -1936,25 +1949,23 @@ export function FinanceiroPage() {
               `Provisionado (a linha consolidada "Provisionado DV" é o próprio saldo e não entra na conta). ` +
               `Clique para ver o histórico mês a mês.`
             }
-            className="rounded-xl border border-stone-200 bg-white shadow-sm px-3.5 py-2.5 flex items-center gap-3 text-left transition-colors hover:border-stone-300 hover:bg-stone-50 cursor-pointer"
+            className="rounded-xl border border-stone-200 bg-white shadow-sm px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors hover:border-stone-300 hover:bg-stone-50 cursor-pointer"
           >
-            <span className="h-8 w-8 shrink-0 rounded-full flex items-center justify-center bg-sky-50 text-sky-600">
+            <span className="h-8 w-8 shrink-0 rounded-lg flex items-center justify-center bg-sky-50 text-sky-600">
               <BarChart3 size={15} />
             </span>
-            <span className="leading-tight min-w-0">
-              <p className="text-[10px] font-semibold uppercase tracking-wide truncate text-sky-700">
-                Despesa Variável · {mesHumano(dvMes)}
-              </p>
-              <p className="text-sm font-bold tabular-nums whitespace-nowrap text-stone-800">
-                <span className="font-normal text-stone-400">saldo</span>{" "}
-                <span className={dvSaldoMes < 0 ? "text-red-600" : "text-emerald-700"}>
-                  {formatCurrency(dvSaldoMes)}
-                </span>
-              </p>
+            <span className="min-w-0 leading-tight">
+              <span className="block text-[11px] font-semibold text-stone-800">Despesa Variável {mesHumano(dvMes)}</span>
+              <span className={`block text-xs font-bold tabular-nums tracking-tight ${dvSaldoMes < 0 ? "text-red-600" : "text-emerald-700"}`}>
+                {formatCurrency(dvSaldoMes)}
+              </span>
             </span>
           </button>
         </div>
+        </div>
       )}
+
+      {resumoCard && <ResumoCardModal key={resumoCard.key} resumo={resumoCard} onClose={() => setResumoCard(null)} />}
 
       <BancoDetalheModal banco={bancoModal} onClose={() => setBancoModal(null)} />
 

@@ -12,7 +12,7 @@ import { usePermissoes } from "@/components/acessos/PermissoesProvider";
 import {
   obterConfigApp, obterConfigAppSeExistir, salvarConfigApp, CONFIG_RESGATES_SICREDI,
   CONFIG_LIMITE_DV, CONFIG_FATURA_CARTAO_DIA, CONFIG_RESGATE_CONTA_ORIGEM, CONFIG_RESGATE, CONFIG_DL_CONTA_ORIGEM,
-  CONFIG_DV_CONTA, CONFIG_DL_RESGATE, CONFIG_ORIGEM_ROTULOS, ROTULOS_ORIGEM_PADRAO,
+  CONFIG_DV_CONTA, CONFIG_DL_RESGATE, CONFIG_DL_FORMA_REPASSE, CONFIG_ORIGEM_ROTULOS, ROTULOS_ORIGEM_PADRAO,
 } from "@/lib/queries/configuracoes";
 import { listarContasEmpresa } from "@/lib/queries/bancos";
 import type { ContaBancariaEmpresaRow } from "@/types";
@@ -462,6 +462,13 @@ function ContaOrigemDL({ canEdit }: { canEdit: boolean }) {
       .catch(() => setResgateDL(false));
   }, []);
 
+  const [formaDL, setFormaDL] = useState<boolean | null>(null);
+  useEffect(() => {
+    obterConfigAppSeExistir(CONFIG_DL_FORMA_REPASSE)
+      .then((v) => setFormaDL(v !== null))
+      .catch(() => setFormaDL(false));
+  }, []);
+
   const opcoes = [
     { value: "", label: "CORA (como era até out/2026)" },
     ...contas.filter((c) => c.ativa && c.tipo === "corrente")
@@ -493,6 +500,20 @@ function ContaOrigemDL({ canEdit }: { canEdit: boolean }) {
             ajuda="De onde sai a transferência do repasse para o INTER e onde nasce a linha provisionada do mês. Saindo da corrente Sicredi, a transferência é coberta pelo resgate da programação mensal (não gera resgate do Automático). Vale para os repasses novos; os já lançados ficam como estão.">
             <ParametroSelect chave={CONFIG_DL_CONTA_ORIGEM} fallback="" canEdit={canEdit}
               rotuloSucesso="Conta de origem da Distribuição de Lucros atualizada" opcoes={opcoes} />
+          </LinhaRegra>
+        )}
+        {aplicada && formaDL === false && (
+          <p className="text-xs text-amber-700">A forma de pagamento do repasse aparece depois que a migration 0076 for aplicada no banco.</p>
+        )}
+        {aplicada && formaDL && (
+          <LinhaRegra titulo="Forma de pagamento do repasse"
+            ajuda="Com que forma nascem as 3 linhas do repasse: a saída da conta de origem, a entrada no INTER e a distribuição para os sócios. Vale para os próximos repasses; os já lançados ficam como estão.">
+            <ParametroSelect chave={CONFIG_DL_FORMA_REPASSE} fallback="pix" canEdit={canEdit}
+              rotuloSucesso="Forma de pagamento do repasse atualizada"
+              opcoes={[
+                { value: "pix", label: "Pix" },
+                { value: "transferencia", label: "Transferência" },
+              ]} />
           </LinhaRegra>
         )}
         {aplicada && resgateDL === false && (

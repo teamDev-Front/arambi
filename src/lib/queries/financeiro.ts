@@ -152,7 +152,9 @@ export async function listarTransacoesEmpresa(
   const supabase = createClient();
 
   // Ordem por vencimento — default CRESCENTE (UX-03), invertível pelo clique
-  // no cabeçalho "Vencimento" da tela. created_at desempata de forma estável.
+  // no cabeçalho "Vencimento" da tela. created_at desempata, e o id fecha: linhas
+  // importadas juntas têm o mesmo created_at, e sem ele a paginação podia repetir
+  // ou pular lançamento entre uma página e outra.
   const asc = sortDir === "asc";
   const [primeira, segunda] = ordenarPor === "registro" ? ["created_at", "data"] : ["data", "created_at"];
   // Clipe da tabela (0075): o campo calculado só existe depois da migration.
@@ -161,7 +163,8 @@ export async function listarTransacoesEmpresa(
     .from("transacoes_empresa")
     .select((comAnexos ? `${TRANS_SELECT}, anexos_qtd` : TRANS_SELECT) as typeof TRANS_SELECT, { count: "exact" })
     .order(primeira, { ascending: asc })
-    .order(segunda, { ascending: asc });
+    .order(segunda, { ascending: asc })
+    .order("id", { ascending: asc });
 
   q = aplicarFiltros(q, filtros);
 
