@@ -32,6 +32,7 @@ import {
   ListObjectVersionsCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { cabecalhoDisposicao } from "@/lib/anexos/regras";
 
 export interface ConfigB2 {
   endpoint: string;
@@ -98,14 +99,12 @@ export async function urlDeLeitura(
   mime: string,
   inline = true,
 ): Promise<string> {
-  const nomeAscii = nomeArquivo.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^\x20-\x7e]/g, "_").replace(/"/g, "'");
-  const disposicao = `${inline ? "inline" : "attachment"}; filename="${nomeAscii}"; filename*=UTF-8''${encodeURIComponent(nomeArquivo)}`;
   return getSignedUrl(
     cliente(cfg),
     new GetObjectCommand({
       Bucket: cfg.bucket,
       Key: key,
-      ResponseContentDisposition: disposicao,
+      ResponseContentDisposition: cabecalhoDisposicao(nomeArquivo, inline),
       ResponseContentType: mime,
     }),
     { expiresIn: 300 },

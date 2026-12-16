@@ -81,7 +81,22 @@ export function limparNomeArquivo(nome: string): string {
     .replace(/[\\/]/g, "-")
     .replace(/\s+/g, " ")
     .trim()
-    .slice(0, ANEXO_MAX_NOME);
+    .slice(0, ANEXO_MAX_NOME)
+    .replace(/[\uD800-\uDBFF]$/, ""); // o corte não pode deixar meio emoji no fim
+}
+
+/**
+ * Cabeçalho Content-Disposition com o nome do arquivo (abrir ou baixar).
+ * O B2 valida a gramática ao pé da letra (RFC 8187) e recusa o link inteiro se
+ * sobrar ( ) ' ou * em filename* — e encodeURIComponent NÃO codifica esses
+ * quatro. "boleto (1).pdf" não abria (16-dez-2026).
+ */
+export function cabecalhoDisposicao(nome: string, inline: boolean): string {
+  const ascii = nome.normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "'");
+  const utf8 = encodeURIComponent(nome)
+    .replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${inline ? "inline" : "attachment"}; filename="${ascii}"; filename*=UTF-8''${utf8}`;
 }
 
 /** "Boleto Copasul (v2).pdf" → "boleto-copasul-v2" (vai na chave do B2). */
