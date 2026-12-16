@@ -1,10 +1,10 @@
 // DELETE /api/documentos/[id]
-// Remove o registro + PDF do Storage.
+// Apaga os PDFs do documento (a versão atual e as anteriores) e o registro.
 
 import { NextResponse, type NextRequest } from "next/server";
 import { autorizarApi } from "@/lib/acessos/servidor";
-
-const BUCKET = "documentos-gerados";
+import { apagarArquivos } from "@/lib/anexos/arquivos";
+import { configB2 } from "@/lib/anexos/b2";
 
 export async function DELETE(
   _req: NextRequest,
@@ -24,11 +24,34 @@ export async function DELETE(
     .maybeSingle();
   if (error || !row) return NextResponse.json({ error: "Documento não encontrado" }, { status: 404 });
 
-  if (row.pdf_path) {
-    const { error: stErr } = await supabase.storage.from(BUCKET).remove([row.pdf_path]);
-    if (stErr) {
-      // segue removendo a row mesmo assim — log no servidor
-      console.warn(`[documentos] Falha ao remover PDF "${row.pdf_path}": ${stErr.message}`);
+  // As versões anteriores saem junto com o registro (cascade): sem apagar os
+  // PDFs delas aqui, eles ficariam guardados sem ninguém conseguir achar.
+  const { data: versoes, error: vErr } = await supabase
+    .from("documentos_gerados_versoes")
+    .select("pdf_path")
+    .eq("documento_id", id);
+  if (vErr) {
+    return NextResponse.json({ error: `Nada foi excluído: ${vErr.message}` }, { status: 500 });
+  }
+  const pdfs = [...new Set([row.pdf_path, ...(versoes ?? []).map((v) => v.pdf_path)])]
+    .filter((p): p is string => !!p);
+
+  if (pdfs.length > 0) {
+    const cfg = configB2();
+    if (!cfg) {
+      return NextResponse.json(
+        { error: "O armazenamento de arquivos (Backblaze) não está configurado. Nada foi excluído. Avise o administrador." },
+        { status: 503 },
+      );
+    }
+    try {
+      await apagarArquivos(cfg, "documentos-gerados", pdfs);
+    } catch (e) {
+      console.error(`[documentos] falha ao apagar os PDFs de ${id}: ${(e as Error).message}`);
+      return NextResponse.json(
+        { error: "Não foi possível apagar o PDF no armazenamento. O documento continua na lista; tente de novo." },
+        { status: 500 },
+      );
     }
   }
 

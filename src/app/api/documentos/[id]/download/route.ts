@@ -1,11 +1,11 @@
 // GET /api/documentos/[id]/download
-// Devolve uma signed URL temporária para baixar o PDF do bucket.
+// Devolve um link temporário (5 min) para baixar o PDF do Backblaze (ou do
+// Supabase, se for um documento antigo ainda não copiado).
 
 import { NextResponse, type NextRequest } from "next/server";
 import { autorizarApi } from "@/lib/acessos/servidor";
-
-const BUCKET = "documentos-gerados";
-const TTL_SEC = 60 * 10;
+import { linkDoArquivo } from "@/lib/anexos/arquivos";
+import { configB2 } from "@/lib/anexos/b2";
 
 export async function GET(
   _req: NextRequest,
@@ -32,14 +32,26 @@ export async function GET(
     return NextResponse.json({ error: "Documento sem PDF associado" }, { status: 410 });
   }
 
-  const base = (row.beneficiario ?? row.tipo).replace(/[^\w-]+/g, "-").slice(0, 60);
-  const { data: signed, error: sErr } = await supabase.storage
-    .from(BUCKET)
-    .createSignedUrl(row.pdf_path, TTL_SEC, { download: `${base || "documento"}.pdf` });
-
-  if (sErr || !signed) {
-    return NextResponse.json({ error: `Falha gerando URL: ${sErr?.message}` }, { status: 500 });
+  const cfg = configB2();
+  if (!cfg) {
+    return NextResponse.json(
+      { error: "O armazenamento de arquivos (Backblaze) não está configurado. Avise o administrador." },
+      { status: 503 },
+    );
   }
 
-  return NextResponse.json({ download_url: signed.signedUrl, filename: `${base || "documento"}.pdf` });
+  const base = (row.beneficiario ?? row.tipo).replace(/[^\w-]+/g, "-").slice(0, 60);
+  const filename = `${base || "documento"}.pdf`;
+  let url: string | null;
+  try {
+    url = await linkDoArquivo(cfg, "documentos-gerados", row.pdf_path, filename, "application/pdf", false);
+  } catch (e) {
+    console.error(`[documentos] falha ao gerar o link de "${row.pdf_path}": ${(e as Error).message}`);
+    return NextResponse.json({ error: "Não foi possível abrir o PDF agora. Tente de novo." }, { status: 500 });
+  }
+  if (!url) {
+    return NextResponse.json({ error: "O PDF deste documento não está no armazenamento." }, { status: 404 });
+  }
+
+  return NextResponse.json({ download_url: url, filename });
 }

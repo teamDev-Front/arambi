@@ -1,4 +1,6 @@
-// Armazenamento dos anexos no Backblaze B2 (API compatível com S3).
+// Armazenamento de todos os arquivos do sistema no Backblaze B2 (API compatível
+// com S3): anexos dos lançamentos, PDFs de Documentos e anexos dos Assistentes
+// (os dois últimos passam por arquivos.ts, que também acha os antigos).
 // SÓ NO SERVIDOR: usa as chaves do B2.
 //
 // Variáveis de ambiente (Vercel → Settings → Environment Variables):
@@ -29,6 +31,7 @@ import {
   GetObjectCommand,
   HeadObjectCommand,
   DeleteObjectCommand,
+  ListObjectsV2Command,
   ListObjectVersionsCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -80,6 +83,13 @@ export async function urlDeEnvio(cfg: ConfigB2, key: string, mime: string): Prom
   );
 }
 
+/** Grava um arquivo gerado pelo próprio servidor (ex.: PDF de Documentos). */
+export async function enviarArquivo(cfg: ConfigB2, key: string, bytes: Uint8Array, mime: string): Promise<void> {
+  await cliente(cfg).send(new PutObjectCommand({
+    Bucket: cfg.bucket, Key: key, Body: bytes, ContentType: mime, ContentLength: bytes.length,
+  }));
+}
+
 /** Copia o arquivo conferido para a chave final (servidor → servidor). */
 export async function copiarArquivo(cfg: ConfigB2, de: string, para: string, mime: string): Promise<void> {
   await cliente(cfg).send(new CopyObjectCommand({
@@ -116,20 +126,44 @@ export interface ArquivoNoB2 {
   inicio: Uint8Array; // primeiros bytes (assinatura do tipo)
 }
 
-/** Confere o arquivo enviado: tamanho real + primeiros 16 bytes. null = não existe. */
-export async function conferirArquivo(cfg: ConfigB2, key: string): Promise<ArquivoNoB2 | null> {
-  const c = cliente(cfg);
-  let tamanho: number;
+/** Tamanho do arquivo em bytes. null = não existe no B2. */
+export async function tamanhoNoB2(cfg: ConfigB2, key: string): Promise<number | null> {
   try {
-    const head = await c.send(new HeadObjectCommand({ Bucket: cfg.bucket, Key: key }));
-    tamanho = Number(head.ContentLength ?? 0);
+    const head = await cliente(cfg).send(new HeadObjectCommand({ Bucket: cfg.bucket, Key: key }));
+    return Number(head.ContentLength ?? 0);
   } catch (e) {
     const status = (e as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
     if (status === 404) return null;
     throw e;
   }
+}
+
+/** Conteúdo inteiro do arquivo. Confira o tamanho antes (tamanhoNoB2). */
+export async function baixarArquivo(cfg: ConfigB2, key: string): Promise<Uint8Array> {
+  const obj = await cliente(cfg).send(new GetObjectCommand({ Bucket: cfg.bucket, Key: key }));
+  return obj.Body ? await obj.Body.transformToByteArray() : new Uint8Array();
+}
+
+/** Arquivos de uma pasta: chave → tamanho. */
+export async function listarPasta(cfg: ConfigB2, prefixo: string): Promise<Map<string, number>> {
+  const arquivos = new Map<string, number>();
+  let token: string | undefined;
+  do {
+    const r = await cliente(cfg).send(new ListObjectsV2Command({
+      Bucket: cfg.bucket, Prefix: prefixo, ContinuationToken: token,
+    }));
+    for (const o of r.Contents ?? []) if (o.Key) arquivos.set(o.Key, Number(o.Size ?? 0));
+    token = r.IsTruncated ? r.NextContinuationToken : undefined;
+  } while (token);
+  return arquivos;
+}
+
+/** Confere o arquivo enviado: tamanho real + primeiros 16 bytes. null = não existe. */
+export async function conferirArquivo(cfg: ConfigB2, key: string): Promise<ArquivoNoB2 | null> {
+  const tamanho = await tamanhoNoB2(cfg, key);
+  if (tamanho === null) return null;
   if (tamanho <= 0) return { tamanho, inicio: new Uint8Array() };
-  const obj = await c.send(new GetObjectCommand({ Bucket: cfg.bucket, Key: key, Range: "bytes=0-15" }));
+  const obj = await cliente(cfg).send(new GetObjectCommand({ Bucket: cfg.bucket, Key: key, Range: "bytes=0-15" }));
   const inicio = obj.Body ? await obj.Body.transformToByteArray() : new Uint8Array();
   return { tamanho, inicio };
 }

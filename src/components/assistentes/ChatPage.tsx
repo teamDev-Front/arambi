@@ -28,7 +28,7 @@ interface AnexoPendente {
   nome: string;
   mime: string;
   tamanho: number;
-  /** Já subiu para o Storage numa tentativa que falhou depois — reaproveita. */
+  /** Já subiu para o armazenamento numa tentativa que falhou depois — reaproveita. */
   enviado?: AnexoMeta;
 }
 
@@ -58,7 +58,6 @@ const FALLBACK_WELCOME = "Olá! Como posso ajudá-lo hoje?";
 const REQUEST_TIMEOUT_MS = 120_000;
 
 // Anexos — mesmos limites de /api/assistentes/anexos e /api/assistentes/chat.
-const BUCKET_ANEXOS          = "chat-anexos";
 const MAX_ANEXOS             = 3;
 const MAX_ANEXO_BYTES        = 10 * 1024 * 1024;
 const MAX_ANEXOS_TOTAL_BYTES = 12 * 1024 * 1024;
@@ -111,20 +110,11 @@ async function lerJson<T>(res: Response): Promise<T | null> {
   catch { return null; }
 }
 
-/** Rejeita quando o envio é cancelado (ou estoura o tempo). */
-function quandoAbortar(signal: AbortSignal): Promise<never> {
-  return new Promise((_, reject) => {
-    const rejeitar = () => reject(new DOMException("Envio cancelado.", "AbortError"));
-    if (signal.aborted) rejeitar();
-    else signal.addEventListener("abort", rejeitar, { once: true });
-  });
-}
-
 type ResultadoUpload = { ok: true; anexo: AnexoMeta } | { ok: false; error: string };
 
 /**
- * Pede o token a /api/assistentes/anexos e sobe o arquivo DIRETO para o Storage
- * (bucket privado chat-anexos) — o arquivo não passa pela API do site.
+ * Pede o link de envio a /api/assistentes/anexos e manda o arquivo DIRETO para o
+ * Backblaze (bucket privado) — o arquivo não passa pela API do site.
  */
 async function subirAnexo(p: AnexoPendente, signal: AbortSignal): Promise<ResultadoUpload> {
   const res = await fetch("/api/assistentes/anexos", {
@@ -133,18 +123,18 @@ async function subirAnexo(p: AnexoPendente, signal: AbortSignal): Promise<Result
     body: JSON.stringify({ nome: p.nome, mime: p.mime, tamanho: p.tamanho }),
     signal,
   });
-  const json = await lerJson<{ path?: string; token?: string; error?: string }>(res);
-  if (!res.ok || !json?.path || !json.token) {
+  const json = await lerJson<{ path?: string; uploadUrl?: string; error?: string }>(res);
+  if (!res.ok || !json?.path || !json.uploadUrl) {
     return { ok: false, error: json?.error ?? `Falha ao preparar "${p.nome}" (HTTP ${res.status}).` };
   }
-  // O Storage lê o tipo do próprio File: garante o mime aceito pelo bucket.
-  const corpo = p.file.type === p.mime ? p.file : new File([p.file], p.nome, { type: p.mime });
-  const upload = createClient().storage
-    .from(BUCKET_ANEXOS)
-    .uploadToSignedUrl(json.path, json.token, corpo, { contentType: p.mime });
-  // uploadToSignedUrl não aceita AbortSignal: o "cancelar" solta a tela na hora.
-  const { error } = await Promise.race([upload, quandoAbortar(signal)]);
-  if (error) return { ok: false, error: `Não foi possível enviar "${p.nome}": ${error.message}` };
+  let put: Response;
+  try {
+    put = await fetch(json.uploadUrl, { method: "PUT", headers: { "Content-Type": p.mime }, body: p.file, signal });
+  } catch (e) {
+    if (signal.aborted) throw e; // "cancelar": quem chamou avisa
+    return { ok: false, error: `"${p.nome}": a conexão com o armazenamento falhou. Tente de novo.` };
+  }
+  if (!put.ok) return { ok: false, error: `"${p.nome}": o armazenamento recusou o arquivo (${put.status}). Tente de novo.` };
   return { ok: true, anexo: { path: json.path, nome: p.nome, mime: p.mime, tamanho: p.tamanho } };
 }
 
@@ -330,7 +320,7 @@ export function ChatPage({ agentId }: { agentId: string }) {
     let timer: ReturnType<typeof setTimeout> | undefined;
 
     try {
-      // 1) Anexos sobem direto para o Storage; o que já subiu numa tentativa
+      // 1) Anexos sobem direto para o Backblaze; o que já subiu numa tentativa
       //    anterior (que falhou depois) é reaproveitado.
       const anexos: AnexoMeta[] = [];
       if (aEnviar.length) setEnviandoAnexos(true);
@@ -647,7 +637,7 @@ export function ChatPage({ agentId }: { agentId: string }) {
                           const chip = `inline-flex items-center gap-1.5 max-w-full min-w-0 rounded-lg px-2 py-1 text-xs ${
                             msg.role === "user" ? "bg-white/15 text-white" : "bg-white text-stone-700 border border-stone-200"
                           }`;
-                          // Enquanto envia não há caminho no Storage ainda: chip sem link.
+                          // Enquanto envia não há caminho no armazenamento ainda: chip sem link.
                           return msg.pendente ? (
                             <span key={a.path} className={chip} title={a.nome}>
                               <IconeAnexo mime={a.mime} />

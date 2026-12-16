@@ -20,8 +20,8 @@
 //     "assistant_message": { id, role, conteudo, anexos, created_at }
 //   }
 //
-// Anexos (migration 0062): o arquivo já está no bucket privado chat-anexos; aqui
-// chegam só os metadados. O servidor baixa com service role, então o `path`
+// Anexos (migration 0062): o arquivo já está no Backblaze B2 (pasta chat/); aqui
+// chegam só os metadados. O servidor baixa com a chave dele, então o `path`
 // TEM de estar na pasta do próprio usuário — checado no body e de novo em cada
 // linha do histórico (o dono pode editar as próprias mensagens pelo RLS).
 //
@@ -35,6 +35,8 @@ import { autorizarApi } from "@/lib/acessos/servidor";
 import { podeVer } from "@/lib/acessos/permissoes";
 import { MODULO_POR_KEY } from "@/lib/acessos/modulos";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { lerArquivo } from "@/lib/anexos/arquivos";
+import { configB2 } from "@/lib/anexos/b2";
 import { callProvider, modelForProvider, type AIAnexo, type AIMensagem } from "@/lib/ai/providers";
 import { toolsParaAgente, executarTool, modulosBloqueadosDoAgente } from "@/lib/ai/tools";
 import type { ChatRole, IAProvider, Json } from "@/types";
@@ -54,7 +56,6 @@ const MAX_CONTENT_CHARS = 8000;     // proteção básica contra payloads gigant
 const PRAZO_RESPOSTA_MS = 55_000;   // < maxDuration: sobra tempo para gravar ou desfazer
 
 // Anexos — mesmos limites de /api/assistentes/anexos e do ChatPage.
-const BUCKET_ANEXOS        = "chat-anexos";
 const MAX_ANEXOS_POR_MSG   = 3;
 const MAX_ANEXO_BYTES      = 10 * 1024 * 1024;
 // Soma dos anexos mandados ao provedor por chamada. 12 MB viram ~16 MB em base64:
@@ -273,7 +274,6 @@ export async function POST(req: NextRequest) {
   }
   // Baixa os anexos da janela (teto de MAX_REENVIO_BYTES); falha vira aviso no texto.
   const { mensagens: historico, anexosEnviados } = await montarHistorico(
-    admin,
     (historicoDesc ?? []).slice().reverse(),
     user.id,
   );
@@ -537,7 +537,6 @@ interface LinhaHistorico {
  * derruba o chat.
  */
 async function montarHistorico(
-  admin: ReturnType<typeof createAdminClient>,
   linhas: LinhaHistorico[],
   userId: string,
 ): Promise<{ mensagens: AIMensagem[]; anexosEnviados: number }> {
@@ -557,7 +556,7 @@ async function montarHistorico(
       return true;
     });
     const baixados = await Promise.all(
-      lista.map((a, j) => (cabe[j] ? baixarAnexo(admin, a) : Promise.resolve(null))),
+      lista.map((a, j) => (cabe[j] ? baixarAnexo(a) : Promise.resolve(null))),
     );
 
     const anexos: AIAnexo[] = [];
@@ -587,21 +586,16 @@ async function montarHistorico(
 
 type AnexoBaixado = { ok: true; mime: string; base64: string } | { ok: false };
 
-async function baixarAnexo(
-  admin: ReturnType<typeof createAdminClient>,
-  a: AnexoChat,
-): Promise<AnexoBaixado> {
+async function baixarAnexo(a: AnexoChat): Promise<AnexoBaixado> {
   try {
-    const { data, error } = await admin.storage.from(BUCKET_ANEXOS).download(a.path);
-    if (error || !data) {
-      console.warn(`[chat] anexo ${a.path} não baixou: ${error?.message ?? "vazio"}`);
+    const cfg = configB2();
+    if (!cfg) throw new Error("Backblaze não configurado");
+    const conteudo = await lerArquivo(cfg, "chat-anexos", a.path, Math.min(a.tamanho, MAX_ANEXO_BYTES));
+    if (!conteudo?.length) {
+      console.warn(`[chat] anexo ${a.path} não baixou: ${conteudo ? "vazio" : "não encontrado"}`);
       return { ok: false };
     }
-    if (data.size === 0 || data.size > a.tamanho || data.size > MAX_ANEXO_BYTES) {
-      console.warn(`[chat] anexo ${a.path} com tamanho inesperado (${data.size} B; declarado ${a.tamanho} B)`);
-      return { ok: false };
-    }
-    const bytes = Buffer.from(await data.arrayBuffer());
+    const bytes = Buffer.from(conteudo);
     const mime = mimePelosBytes(bytes);
     if (!mime) {
       console.warn(`[chat] anexo ${a.path} não é PDF/PNG/JPEG/WEBP de verdade`);

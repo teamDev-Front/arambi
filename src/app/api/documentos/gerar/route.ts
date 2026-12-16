@@ -9,13 +9,15 @@
 // Response 200:
 //   {
 //     "id":          "<uuid>",
-//     "pdf_path":    "<path no bucket>",
+//     "pdf_path":    "<yyyy/mm/arquivo.pdf — no Backblaze fica em documentos/…>",
 //     "download_url":"<signed URL temporária>",
 //     "filename":    "<sugestão para o navegador>"
 //   }
 
 import { NextResponse, type NextRequest } from "next/server";
 import { autorizarApi } from "@/lib/acessos/servidor";
+import { apagarArquivo, configB2, enviarArquivo, urlDeLeitura } from "@/lib/anexos/b2";
+import { chaveNoB2 } from "@/lib/anexos/arquivos";
 import { gerarDocumentoPdf, resumoDocumento, type DocumentoPayloadMap } from "@/lib/pdf";
 import type { DocumentoGeradoTipo, Json } from "@/types";
 
@@ -27,9 +29,6 @@ const TIPOS_VALIDOS: DocumentoGeradoTipo[] = [
   "termo_transferencia_bancaria",
   "contrato_prestacao_servicos",
 ];
-
-const BUCKET = "documentos-gerados";
-const DOWNLOAD_TTL_SEC = 60 * 10; // 10 minutos
 
 function slugify(s: string): string {
   return s
@@ -109,6 +108,15 @@ export async function POST(req: NextRequest) {
     });
   }
 
+  // O PDF vai para o Backblaze: sem ele configurado, nem gera (nada fica pela metade).
+  const cfg = configB2();
+  if (!cfg) {
+    return NextResponse.json(
+      { error: "O armazenamento de arquivos (Backblaze) não está configurado. O documento não foi gerado. Avise o administrador." },
+      { status: 503 },
+    );
+  }
+
   // 1) Gera o PDF
   let pdfBytes: Uint8Array;
   try {
@@ -121,7 +129,7 @@ export async function POST(req: NextRequest) {
   // 2) Resumo (campos auxiliares para a tabela)
   const resumo = resumoDocumento(tipo, dados);
 
-  // 3) Caminho no Storage — /yyyy/mm/<uuid>.pdf
+  // 3) Caminho do arquivo — yyyy/mm/<uuid>-<nome>.pdf
   const now = new Date();
   const y = now.getUTCFullYear();
   const m = String(now.getUTCMonth() + 1).padStart(2, "0");
@@ -130,16 +138,20 @@ export async function POST(req: NextRequest) {
   const pdfPath = `${y}/${m}/${docUuid}-${baseName}.pdf`;
 
   // 4) Upload
-  const uploadBody = new Blob([pdfBytes as BlobPart], { type: "application/pdf" });
-  const { error: upErr } = await supabase.storage
-    .from(BUCKET)
-    .upload(pdfPath, uploadBody, { contentType: "application/pdf", upsert: false });
-  if (upErr) {
+  const chave = chaveNoB2("documentos-gerados", pdfPath);
+  try {
+    await enviarArquivo(cfg, chave, pdfBytes, "application/pdf");
+  } catch (e) {
+    console.error(`[documentos] falha ao gravar o PDF no B2: ${(e as Error).message}`);
     return NextResponse.json(
-      { error: `Falha ao salvar PDF no Storage: ${upErr.message}` },
+      { error: "Não foi possível guardar o PDF no armazenamento. O documento não foi salvo; tente de novo." },
       { status: 500 },
     );
   }
+  // O registro falhou depois do envio: apaga o PDF que ficou sem dono.
+  const descartarPdf = () => apagarArquivo(cfg, chave).catch((e: Error) => {
+    console.warn(`[documentos] PDF sem dono não apagado (${chave}): ${e.message}`);
+  });
 
   // 5) Persiste — edição (nova versão) ou criação
   let docId: string;
@@ -164,7 +176,7 @@ export async function POST(req: NextRequest) {
     const novaVersao = rpcRes.data as number | null;
     const rpcErr = rpcRes.error as { message: string; code?: string } | null;
     if (rpcErr || novaVersao == null) {
-      await supabase.storage.from(BUCKET).remove([pdfPath]); // limpa upload órfão
+      await descartarPdf();
       return NextResponse.json(
         { error: `Falha ao registrar nova versão: ${rpcErr?.message ?? "documento não encontrado"}` },
         { status: rpcErr?.code === "42501" ? 403 : 500 },
@@ -192,7 +204,7 @@ export async function POST(req: NextRequest) {
       .maybeSingle();
 
     if (insErr || !row) {
-      await supabase.storage.from(BUCKET).remove([pdfPath]); // limpa upload órfão
+      await descartarPdf();
       return NextResponse.json(
         { error: `Falha ao registrar documento: ${insErr?.message ?? "desconhecido"}` },
         { status: 500 },
@@ -232,17 +244,14 @@ export async function POST(req: NextRequest) {
   }
 
   // 7) Signed URL para download imediato
-  const { data: signed, error: sErr } = await supabase.storage
-    .from(BUCKET)
-    .createSignedUrl(pdfPath, DOWNLOAD_TTL_SEC, {
-      download: `${baseName || tipo}.pdf`,
-    });
+  const filename = `${baseName || tipo}.pdf`;
+  const downloadUrl = await urlDeLeitura(cfg, chave, filename, "application/pdf", false).catch(() => null);
 
   return NextResponse.json({
     id:           docId,
     pdf_path:     pdfPath,
     versao,
-    download_url: sErr ? null : signed?.signedUrl ?? null,
-    filename:     `${baseName || tipo}.pdf`,
+    download_url: downloadUrl,
+    filename,
   });
 }
