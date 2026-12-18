@@ -183,7 +183,7 @@ export function FluxoCaixaTabela({ linhas, contas, loading, mesAtual }: Props) {
                       <td className={cn("whitespace-nowrap px-4 py-2.5 tabular-nums font-semibold", resultado < 0 ? "text-red-600" : "text-emerald-700")}>
                         {formatCurrency(resultado)}
                       </td>
-                      <td className="whitespace-nowrap px-4 py-2.5 text-right">
+                      <td className="whitespace-nowrap px-4 py-2.5">
                         <span className={cn(
                           "inline-flex rounded-full px-3 py-1 text-sm font-semibold tabular-nums",
                           saldoProx < 0 ? "bg-red-50 text-red-700" : "bg-emerald-50 text-emerald-700",
