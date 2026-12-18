@@ -35,7 +35,8 @@ import {
   Tag, X, ListChecks, BarChart3, Layers, Scale, CheckCircle2, Paperclip,
 } from "lucide-react";
 import { BancoDetalheModal } from "@/components/dashboard/BancoDetalheModal";
-import { ResumoCardModal, type ResumoCard } from "@/components/financeiro/ResumoCardModal";
+import { CardIndicador, QtdCard } from "@/components/ui/CardIndicador";
+import { ResumoCardModal, type BuscarResumo, type ResumoCard } from "@/components/ui/ResumoCardModal";
 import { AnexosLancamento, type AnexoPendente } from "@/components/anexos/AnexosLancamento";
 import { enviarAnexo, suportaAnexos } from "@/lib/queries/anexos";
 import { formatCurrency, formatDate } from "@/lib/utils/format";
@@ -143,6 +144,12 @@ const semPorUltimo = <T extends string>(labels: Record<T, string>) =>
     .map((k) => ({ value: k as string, label: k === "sem" ? "— (sem definição)" : labels[k] }));
 
 const TIPO_DESPESA_OPTIONS = semPorUltimo(TIPO_DESPESA_LABEL);
+
+const FILTRO_DOCUMENTO_OPTIONS: { value: FiltroDocumento; label: string }[] = [
+  { value: "com", label: "Com documento" },
+  { value: "sem", label: "Sem documento" },
+  { value: "pago_sem_comprovante", label: "Pago sem comprovante" },
+];
 
 const NOME_MES = [
   "Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho",
@@ -676,7 +683,8 @@ export function FinanceiroPage() {
     return [
       {
         key: "atraso" as IndicadorKey,
-        label: "Contas em Atraso",
+        label: "Contas em atraso",
+        labelClass: "text-red-700",
         titulo: "Contas em Atraso",
         subtitulo: "Relação de lançamentos vencidos",
         rotuloTotal: "Total em atraso",
@@ -690,7 +698,8 @@ export function FinanceiroPage() {
       },
       {
         key: "hoje" as IndicadorKey,
-        label: "Vencem Hoje",
+        label: "Vencem hoje",
+        labelClass: "text-orange-700",
         titulo: "Vencem Hoje",
         subtitulo: `Relação de lançamentos com vencimento em ${hojeFmt}`,
         rotuloTotal: "Total de hoje",
@@ -704,7 +713,8 @@ export function FinanceiroPage() {
       },
       {
         key: "programacao" as IndicadorKey,
-        label: `Programação até ${ateDia}`,
+        label: `Programação bancária até ${ateDia}`,
+        labelClass: "text-red-700",
         titulo: `Programação Bancária até ${ateDia}`,
         subtitulo: "O que já foi ao banco: A pagar, A repassar, A aplicar e A resgatar",
         rotuloTotal: "Total programado",
@@ -719,6 +729,7 @@ export function FinanceiroPage() {
       {
         key: "provisionado" as IndicadorKey,
         label: `Provisionado até ${ateDia}`,
+        labelClass: "text-amber-700",
         titulo: `Provisionado até ${ateDia}`,
         subtitulo: "O que ainda é programação e pode mudar",
         rotuloTotal: "Total provisionado",
@@ -732,7 +743,8 @@ export function FinanceiroPage() {
       },
       {
         key: "receber" as IndicadorKey,
-        label: `A Receber até ${ateDia}`,
+        label: `A receber até ${ateDia}`,
+        labelClass: "text-emerald-700",
         titulo: `A Receber até ${ateDia}`,
         subtitulo: "Recebimentos em aberto, inclusive os atrasados",
         rotuloTotal: "Total a receber",
@@ -801,6 +813,19 @@ export function FinanceiroPage() {
     setPage(1);
   }
 
+  // Relação do resumo: as mesmas linhas da lista, com o recorte do card.
+  const colunasResumo = { data: "Vencimento", quem: "Fornecedor", conta: "Conta" };
+  const buscarResumo = (filtros: ListarTransacoesFiltros): BuscarResumo => async (pagina, porPagina, ordem) => {
+    const r = await listarTransacoesEmpresa(filtros, pagina, porPagina, ordem);
+    return {
+      total: r.total,
+      linhas: r.rows.map((t) => ({
+        id: t.id, data: t.data, descricao: t.descricao, quem: t.fornecedor_nome, valor: Number(t.valor),
+        conta: t.conta_contabil?.nome ?? t.conta_contabil_cod, contaCod: t.conta_contabil_cod,
+      })),
+    };
+  };
+
   function abrirCardIndicador(c: (typeof indicadorCards)[number]) {
     if (!indicadores) return;
     const filtros = filtrosDoCard(c.key, indicadores);
@@ -808,7 +833,8 @@ export function FinanceiroPage() {
     setResumoCard({
       key: c.key, titulo: c.titulo, subtitulo: c.subtitulo, rotuloTotal: c.rotuloTotal, vazio: c.vazio,
       rotuloQtd: c.unidade === "conta" ? "Qtd. de contas" : "Qtd. de recebimentos",
-      icon: c.icon, iconClass: c.iconClass, valorClass: c.valorClass, qtd: c.qtd, total: c.total, filtros,
+      icon: c.icon, iconClass: c.iconClass, valorClass: c.valorClass, qtd: c.qtd, total: c.total,
+      colunas: colunasResumo, buscar: buscarResumo(filtros),
     });
   }
 
@@ -828,7 +854,8 @@ export function FinanceiroPage() {
       subtitulo: competencias.length ? `Saídas pagas na competência ${competencias.map(mesHumano).join(", ")}` : "Saídas pagas em todas as competências",
       rotuloTotal: "Total pago", rotuloQtd: "Qtd. de contas", vazio: "Nenhuma conta paga nesta competência.",
       icon: <CheckCircle2 size={18} />, iconClass: "bg-emerald-50 text-emerald-600", valorClass: "text-emerald-700",
-      qtd: contasPagas.qtd, total: Math.abs(contasPagas.total), filtros,
+      qtd: contasPagas.qtd, total: Math.abs(contasPagas.total),
+      colunas: colunasResumo, buscar: buscarResumo(filtros),
     });
   }
 
@@ -1895,72 +1922,48 @@ export function FinanceiroPage() {
         </div>
       )}
 
-      {/* Cards do topo (16-dez): só o rótulo e a quantidade — no notebook o valor saía
-          cortado. Total e relação ficam no resumo que abre no clique. A grade segue a
-          largura da ÁREA (container), não a da tela: o menu lateral abre e fecha. */}
+      {/* Cards do topo: rótulo e quantidade, no visual de sempre (16 e 18-dez). Total e
+          relação ficam no resumo que abre no clique. A grade segue a largura da ÁREA
+          (container), não a da tela: o menu lateral abre e fecha. */}
       {indicadores && (
         <div className="@container">
-        <div className="grid grid-cols-2 @2xl:grid-cols-4 @5xl:grid-cols-7 gap-3">
+        <div className="grid grid-cols-2 @2xl:grid-cols-4 @min-[74rem]:grid-cols-[repeat(6,minmax(0,1fr))_minmax(0,1.3fr)] gap-3">
           {indicadorCards.map((c) => (
-            <button
-              key={c.key}
-              type="button"
-              onClick={() => abrirCardIndicador(c)}
-              title={`${formatCurrency(c.total)} · ${c.help}`}
-              className="rounded-xl border border-stone-200 bg-white shadow-sm px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors hover:border-stone-300 hover:bg-stone-50 cursor-pointer"
-            >
-              <span className={`h-8 w-8 shrink-0 rounded-lg flex items-center justify-center ${c.iconClass}`}>
-                {c.icon}
-              </span>
-              <span className="min-w-0 leading-tight">
-                <span className="block text-[11px] font-semibold text-stone-800">{c.label}</span>
-                <span className="block text-base font-bold tabular-nums text-stone-900">{c.qtd}</span>
-              </span>
-            </button>
+            <CardIndicador key={c.key} icon={c.icon} iconClass={c.iconClass} labelClass={c.labelClass} label={c.label}
+              help={`${formatCurrency(c.total)} · ${c.help}`} onClick={() => abrirCardIndicador(c)}>
+              <QtdCard qtd={c.qtd} unidade={c.unidade} />
+            </CardIndicador>
           ))}
 
           {/* Contas pagas (docx 11.12, item 1.8) — segue a competência do topo. */}
-          <button
-            type="button"
+          <CardIndicador
+            icon={<CheckCircle2 size={15} />} iconClass="bg-emerald-50 text-emerald-600" labelClass="text-emerald-700"
+            label={`Contas pagas · ${competenciaContasPagas}`}
+            help={`Saídas com status Pago ${filterCompetencias.length ? `na competência ${filterCompetencias.map(mesHumano).join(", ")}` : "em todas as competências"}${contasPagas ? `: ${formatCurrency(Math.abs(contasPagas.total))}` : ""}. Acompanha o filtro Competência lá em cima. Clique para ver o resumo e filtrar a lista.`}
             onClick={abrirContasPagas}
-            title={`Saídas com status Pago ${filterCompetencias.length ? `na competência ${filterCompetencias.map(mesHumano).join(", ")}` : "em todas as competências"}${contasPagas ? `: ${formatCurrency(Math.abs(contasPagas.total))}` : ""}. Acompanha o filtro Competência lá em cima. Clique para ver o resumo e filtrar a lista.`}
-            className="rounded-xl border border-stone-200 bg-white shadow-sm px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors hover:border-stone-300 hover:bg-stone-50 cursor-pointer"
           >
-            <span className="h-8 w-8 shrink-0 rounded-lg flex items-center justify-center bg-emerald-50 text-emerald-600">
-              <CheckCircle2 size={15} />
-            </span>
-            <span className="min-w-0 leading-tight">
-              <span className="block text-[11px] font-semibold text-stone-800">Contas Pagas ({competenciaContasPagas})</span>
-              <span className="block text-base font-bold tabular-nums text-stone-900">
-                {contasPagas === null ? <Loader2 size={13} className="inline-block animate-spin text-stone-300" /> : contasPagas.qtd}
-              </span>
-            </span>
-          </button>
+            {contasPagas === null
+              ? <Loader2 size={13} className="inline-block animate-spin text-stone-300" />
+              : <QtdCard qtd={contasPagas.qtd} unidade="conta" />}
+          </CardIndicador>
 
           {/* Despesa Variável (RF 31-jul) — aqui o número é o saldo, não uma quantidade.
               Clique abre o histórico mensal do ano. */}
-          <button
-            type="button"
-            onClick={() => setDvOpen(true)}
-            title={
+          <CardIndicador
+            icon={<BarChart3 size={15} />} iconClass="bg-sky-50 text-sky-600" labelClass="text-sky-700"
+            label={`Despesa Variável · ${mesHumano(dvMes)}`}
+            help={
               `Saldo de Despesas Variáveis da competência ${mesHumano(dvMes)}: limite mensal ` +
               `${formatCurrency(dvResumo?.limiteMensal ?? 0)} − utilizado ${formatCurrency(dvUtilizadoMes)}. ` +
               `Considera os lançamentos com Tipo de Despesa "Despesas Variáveis" nos status A pagar, Pago e ` +
               `Provisionado (a linha consolidada "Provisionado DV" é o próprio saldo e não entra na conta). ` +
               `Clique para ver o histórico mês a mês.`
             }
-            className="rounded-xl border border-stone-200 bg-white shadow-sm px-3 py-2.5 flex items-center gap-2.5 text-left transition-colors hover:border-stone-300 hover:bg-stone-50 cursor-pointer"
+            onClick={() => setDvOpen(true)}
           >
-            <span className="h-8 w-8 shrink-0 rounded-lg flex items-center justify-center bg-sky-50 text-sky-600">
-              <BarChart3 size={15} />
-            </span>
-            <span className="min-w-0 leading-tight">
-              <span className="block text-[11px] font-semibold text-stone-800">Despesa Variável {mesHumano(dvMes)}</span>
-              <span className={`block text-xs font-bold tabular-nums tracking-tight ${dvSaldoMes < 0 ? "text-red-600" : "text-emerald-700"}`}>
-                {formatCurrency(dvSaldoMes)}
-              </span>
-            </span>
-          </button>
+            <span className="font-normal text-stone-400">saldo</span>{" "}
+            <span className={`whitespace-nowrap ${dvSaldoMes < 0 ? "text-red-600" : "text-emerald-700"}`}>{formatCurrency(dvSaldoMes)}</span>
+          </CardIndicador>
         </div>
         </div>
       )}
@@ -2144,18 +2147,17 @@ export function FinanceiroPage() {
             />
             {/* Documentos (anexos — 0075): conferência dos sócios */}
             {anexosOk && (
-              <select
-                value={filterDocumento}
-                onChange={(e) => { setFilterDocumento(e.target.value as "" | FiltroDocumento); setPage(1); }}
-                className="h-9 w-40 rounded-lg border border-stone-200 bg-white px-2.5 text-xs"
-                title="Filtrar pelos documentos anexados"
-                aria-label="Filtro de documentos"
-              >
-                <option value="">Todos os documentos</option>
-                <option value="com">Com documento</option>
-                <option value="sem">Sem documento</option>
-                <option value="pago_sem_comprovante">Pago sem comprovante</option>
-              </select>
+              // Mesmo seletor dos outros filtros (Adri, 18-dez), mas com uma opção
+              // por vez: marcar outra troca a anterior.
+              <MultiSelect
+                className="w-40"
+                value={filterDocumento ? [filterDocumento] : []}
+                onChange={(v) => { setFilterDocumento((v.at(-1) ?? "") as "" | FiltroDocumento); setPage(1); }}
+                options={FILTRO_DOCUMENTO_OPTIONS}
+                placeholder="Todos os documentos"
+                searchPlaceholder="Buscar opção…"
+                unitLabel="selecionada"
+              />
             )}
             {/* Tipo de Despesa e Forma de Pagamento (RF 31-jul). A dupla
                 "competência + Cartão de Crédito" é o recorte da FATURA do mês. */}

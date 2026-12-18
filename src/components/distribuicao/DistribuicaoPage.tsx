@@ -26,6 +26,8 @@ import { CompetenciaMultiSelect } from "@/components/ui/CompetenciaMultiSelect";
 import { MultiSelect } from "@/components/ui/MultiSelect";
 import { Pagination } from "@/components/ui/Pagination";
 import { SelectAllHeader } from "@/components/ui/SelectAllHeader";
+import { CardIndicador, QtdCard } from "@/components/ui/CardIndicador";
+import { ResumoCardModal, type BuscarResumo, type ResumoCard } from "@/components/ui/ResumoCardModal";
 import {
   listarDetalhado, criarDetalhado, atualizarDetalhado, deletarDetalhado,
   atualizarDetalhadoEmMassa, deletarDetalhadoEmMassa, obterResumoMensal, obterResumoMeses, obterGlobalEmpresaMes,
@@ -398,6 +400,8 @@ export function DistribuicaoPage() {
   const [camposExportOpen, setCamposExportOpen] = useState(false);
   // ---- modal Repasses consolidados (19-ago: saiu da tela fixa, virou card) ----
   const [repassesOpen, setRepassesOpen] = useState(false);
+  // Resumo do card clicado (18-dez, igual ao Financeiro): abre com a lista já filtrada embaixo.
+  const [resumoCard, setResumoCard] = useState<ResumoCard | null>(null);
 
   // ---- modal CRUD ----
   const [modalOpen, setModalOpen] = useState(false);
@@ -908,6 +912,27 @@ export function DistribuicaoPage() {
     setPage(1);
   }
 
+  /**
+   * Relação do resumo do card, com o MESMO recorte de aplicarFiltroCard. O
+   * detalhado vem inteiro numa consulta; as páginas saem dele.
+   */
+  function buscarResumo(status: StatusDL | "", competencias: string[]): BuscarResumo {
+    let consulta: Promise<TransacaoSocioRich[]> | null = null;
+    return async (pagina, porPagina, ordem) => {
+      consulta ??= listarDetalhado({ mesReferencia: competencias, status: status ? [status] : [] });
+      const linhas = await consulta.catch((e: unknown) => { consulta = null; throw e; });
+      const ordenadas = ordem === "asc" ? linhas : [...linhas].reverse();
+      return {
+        total: linhas.length,
+        linhas: ordenadas.slice((pagina - 1) * porPagina, pagina * porPagina).map((t) => ({
+          id: t.id, data: t.data_vencimento, descricao: t.descricao, valor: Number(t.valor),
+          quem: t.socio?.apelido ?? t.socio?.nome_completo ?? null,
+          conta: t.classificacao?.nome ?? t.classificacao_pessoal, contaCod: t.classificacao_pessoal,
+        })),
+      };
+    };
+  }
+
   // ---- capa do repasse do sócio (PDFMonkey — ajuste 29-jul) ----
   // Responde "onde vou para gerar a capa do repasse do sócio?": direto daqui,
   // com opção de recortar pelos lançamentos TAGUEADOS do dia e/ou SELECIONADOS
@@ -1304,8 +1329,11 @@ export function DistribuicaoPage() {
           cards "até 30/09" do Financeiro. Exceção: "Global na empresa (2.8.1)"
           fica exatamente como era (nome sem mês e filtro Competência) — a
           regra da Adri é que só os rótulos com "até 30/09" ou "– 09/2026" são
-          fixos no vigente; os demais seguem a competência (02-out). */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3">
+          fixos no vigente; os demais seguem a competência (02-out).
+          18-dez-2026: sem o valor, igual ao Financeiro; o clique também abre o
+          resumo (total, quantidade e relação). */}
+      <div className="@container">
+      <div className="grid grid-cols-2 @2xl:grid-cols-3 @5xl:grid-cols-5 gap-3">
         {([
           {
             key: "glob",
@@ -1318,11 +1346,15 @@ export function DistribuicaoPage() {
             qtd: qtdDetalhadoGlobal,
             unidade: "lançamento",
             valor: cardGlobal.global?.totalCentro281 ?? 0,
+            titulo: `Global na empresa (${papeis.dl_lucros})`,
+            subtitulo: `Todos os lançamentos detalhados ${competenciaGlobalTexto}`,
+            rotuloTotal: "Total global",
+            vazio: "Nenhum lançamento detalhado nesta competência.",
             icon: <Landmark size={15} />,
             iconClass: "bg-blue-50 text-blue-600",
             labelClass: "text-blue-700",
             valorClass: "text-blue-700",
-            help: `Soma dos lançamentos do centro de custo ${papeis.dl_lucros} (Distribuição de Lucros) no Financeiro da empresa ${competenciaGlobalTexto} — provisionado + a repassar + repassado. Segue o filtro Competência: com "Todas", soma todos os meses; com meses marcados, soma esses meses. Deve bater com o detalhado; a contagem é a dos lançamentos detalhados. Clique para ver a tabela com todos os status.`,
+            help: `Soma dos lançamentos do centro de custo ${papeis.dl_lucros} (Distribuição de Lucros) no Financeiro da empresa ${competenciaGlobalTexto} — provisionado + a repassar + repassado. Segue o filtro Competência: com "Todas", soma todos os meses; com meses marcados, soma esses meses. Deve bater com o detalhado; a contagem é a dos lançamentos detalhados. Clique para ver o resumo e a lista com todos os status.`,
             filtro: "" as StatusDL | "",
             seguirCompetencia: true,
           },
@@ -1332,11 +1364,15 @@ export function DistribuicaoPage() {
             qtd: resumo?.qtd_a_pagar ?? 0,
             unidade: "repasse",
             valor: resumo?.a_pagar ?? 0,
+            titulo: `A repassar até ${ateDia}`,
+            subtitulo: `Detalhado de ${mesHumano(mesVigente)} conferido, aguardando o repasse`,
+            rotuloTotal: "Total a repassar",
+            vazio: "Nenhum lançamento a repassar neste mês.",
             icon: <CalendarCheck size={15} />,
             iconClass: "bg-red-50 text-red-600",
             labelClass: "text-red-700",
             valorClass: "text-red-600",
-            help: `Soma do detalhado da competência ${mesHumano(mesVigente)} marcado como A repassar (independentemente do filtro Competência). A parte ainda não consolidada aparece no botão Consolidar. Clique para filtrar a tabela.`,
+            help: `Soma do detalhado da competência ${mesHumano(mesVigente)} marcado como A repassar (independentemente do filtro Competência). A parte ainda não consolidada aparece no botão Consolidar. Clique para ver o resumo e filtrar a lista.`,
             filtro: "a_pagar" as StatusDL | "",
           },
           {
@@ -1345,11 +1381,15 @@ export function DistribuicaoPage() {
             qtd: resumo?.qtd_provisionado ?? 0,
             unidade: "repasse",
             valor: resumo?.provisionado ?? 0,
+            titulo: `Provisionado até ${ateDia}`,
+            subtitulo: `Detalhado de ${mesHumano(mesVigente)} que ainda falta conferir`,
+            rotuloTotal: "Total provisionado",
+            vazio: "Nenhum lançamento provisionado neste mês.",
             icon: <CalendarDays size={15} />,
             iconClass: "bg-amber-50 text-amber-600",
             labelClass: "text-amber-700",
             valorClass: "text-amber-600",
-            help: `Soma do detalhado da competência ${mesHumano(mesVigente)} com status Provisionado (independentemente do filtro Competência). É o que ainda falta conferir/marcar. Clique para filtrar a tabela.`,
+            help: `Soma do detalhado da competência ${mesHumano(mesVigente)} com status Provisionado (independentemente do filtro Competência). É o que ainda falta conferir/marcar. Clique para ver o resumo e filtrar a lista.`,
             filtro: "provisionado" as StatusDL | "",
           },
           {
@@ -1360,67 +1400,52 @@ export function DistribuicaoPage() {
             qtd: cardGlobal.resumo?.qtd_realizado ?? 0,
             unidade: "lançamento",
             valor: cardGlobal.resumo?.realizado ?? 0,
+            titulo: "Repasses realizados",
+            subtitulo: `Detalhado já repassado aos sócios ${competenciaGlobalTexto}`,
+            rotuloTotal: "Total repassado",
+            vazio: "Nenhum repasse realizado nesta competência.",
             icon: <Users size={15} />,
             iconClass: "bg-emerald-50 text-emerald-600",
             labelClass: "text-emerald-700",
             valorClass: "text-emerald-700",
-            help: `Detalhado já baixado (repassado às contas pessoais dos sócios) ${competenciaGlobalTexto}. Acompanha o filtro Competência lá em cima. Clique para ver na tabela.`,
+            help: `Detalhado já baixado (repassado às contas pessoais dos sócios) ${competenciaGlobalTexto}. Acompanha o filtro Competência lá em cima. Clique para ver o resumo e filtrar a lista.`,
             filtro: "realizado" as StatusDL | "",
             seguirCompetencia: true,
           },
         ]).map((c) => (
-          <button
-            key={c.key}
-            type="button"
-            onClick={() => aplicarFiltroCard(c.filtro, c.seguirCompetencia)}
-            title={c.help}
-            className="rounded-xl border border-stone-200 bg-white shadow-sm px-3.5 py-2.5 flex items-center gap-3 text-left transition-colors hover:border-stone-300 hover:bg-stone-50 cursor-pointer"
+          <CardIndicador key={c.key} icon={c.icon} iconClass={c.iconClass} labelClass={c.labelClass} label={c.label}
+            help={`${formatCurrency(c.valor)} · ${c.help}`}
+            onClick={() => {
+              aplicarFiltroCard(c.filtro, c.seguirCompetencia);
+              if (loading) return; // números ainda carregando: filtra a lista, sem resumo pela metade
+              setResumoCard({
+                key: c.key, titulo: c.titulo, subtitulo: c.subtitulo, rotuloTotal: c.rotuloTotal, vazio: c.vazio,
+                rotuloQtd: "Qtd. de lançamentos", icon: c.icon, iconClass: c.iconClass, valorClass: c.valorClass,
+                qtd: Number(c.qtd), total: Number(c.valor),
+                colunas: { data: "Data do repasse", quem: "Sócio", conta: "Classificação" },
+                valorSemSinal: true,
+                buscar: buscarResumo(c.filtro, c.seguirCompetencia ? mesesSel : [mesVigente]),
+              });
+            }}
           >
-            <span className={`h-8 w-8 shrink-0 rounded-full flex items-center justify-center ${c.iconClass}`}>
-              {c.icon}
-            </span>
-            <span className="leading-tight min-w-0">
-              <p className={`text-[10px] font-semibold uppercase tracking-wide truncate ${c.labelClass}`}>
-                {c.label}
-              </p>
-              <p className="text-sm font-bold tabular-nums whitespace-nowrap text-stone-800">
-                {c.qtd}{" "}
-                <span className="font-normal text-stone-400">
-                  {c.unidade}{c.qtd === 1 ? "" : "s"} ·
-                </span>{" "}
-                <span className={c.valorClass}>{formatCurrency(c.valor)}</span>
-              </p>
-            </span>
-          </button>
+            <QtdCard qtd={Number(c.qtd)} unidade={c.unidade} />
+          </CardIndicador>
         ))}
 
         {/* Repasse realizado consolidado (19-ago) — 5º card; clique abre a
             visualização detalhada que antes ficava fixada na tela. */}
-        <button
-          type="button"
+        <CardIndicador
+          icon={<FileText size={15} />} iconClass="bg-teal-50 text-teal-600" labelClass="text-teal-700"
+          label={`Repasse realizado consolidado – ${mesHumano(mesVigente)}`}
+          help={`${formatCurrency(repasses.reduce((s, rep) => s + -Number(rep.valor), 0))} · Repasses globais consolidados da competência ${mesHumano(mesVigente)} (lançados no Financeiro pela consolidação), independentemente do filtro Competência. Clique para ver o detalhe — com Dar baixa e Desfazer; dentro do modal dá para trocar o mês.`}
           onClick={() => { setRepassesMesSel(mesVigente); setRepassesOpen(true); }}
-          title={`Repasses globais consolidados da competência ${mesHumano(mesVigente)} (lançados no Financeiro pela consolidação), independentemente do filtro Competência. Clique para ver o detalhe — com Dar baixa e Desfazer; dentro do modal dá para trocar o mês.`}
-          className="rounded-xl border border-stone-200 bg-white shadow-sm px-3.5 py-2.5 flex items-center gap-3 text-left transition-colors hover:border-stone-300 hover:bg-stone-50 cursor-pointer"
         >
-          <span className="h-8 w-8 shrink-0 rounded-full flex items-center justify-center bg-teal-50 text-teal-600">
-            <FileText size={15} />
-          </span>
-          <span className="leading-tight min-w-0">
-            <p className="text-[10px] font-semibold uppercase tracking-wide truncate text-teal-700">
-              Repasse realizado consolidado – {mesHumano(mesVigente)}
-            </p>
-            <p className="text-sm font-bold tabular-nums whitespace-nowrap text-stone-800">
-              {repasses.length}{" "}
-              <span className="font-normal text-stone-400">
-                lançamento{repasses.length === 1 ? "" : "s"} ·
-              </span>{" "}
-              <span className="text-teal-700">
-                {formatCurrency(repasses.reduce((s, rep) => s + -Number(rep.valor), 0))}
-              </span>
-            </p>
-          </span>
-        </button>
+          <QtdCard qtd={repasses.length} unidade="lançamento" />
+        </CardIndicador>
       </div>
+      </div>
+
+      {resumoCard && <ResumoCardModal key={resumoCard.key} resumo={resumoCard} onClose={() => setResumoCard(null)} />}
 
       {/* Divergência entre global manual e detalhado */}
       {divergenciaProvisionado !== null && (

@@ -68,6 +68,18 @@ export function FluxoCaixaTabela({ linhas, contas, loading, mesAtual }: Props) {
     return m;
   }, [contas]);
 
+  // Contas somadas no fluxo (marca em Bancos) — inclusive as encerradas, que contam
+  // nos meses em que foram usadas. Só as que tiveram saldo ou movimento no ano.
+  const contasDoFluxo = useMemo(() => {
+    const nomes = new Map<string, { nome: string; ordem: number }>();
+    for (const c of contas) {
+      if (!c.compoe_fluxo_caixa || !c.mes_referencia.startsWith(ano)) continue;
+      if (n(c.saldo_inicial) === 0 && n(c.saldo_final) === 0 && n(c.movimento_mes) === 0) continue;
+      nomes.set(c.conta_bancaria_id, { nome: c.banco_apelido ?? c.banco_nome, ordem: c.banco_ordem ?? 99 });
+    }
+    return Array.from(nomes.values()).sort((a, b) => a.ordem - b.ordem).map((x) => x.nome).join(", ");
+  }, [contas, ano]);
+
   const alternar = (mes: string) =>
     setAbertos((prev) => {
       const next = new Set(prev);
@@ -110,7 +122,7 @@ export function FluxoCaixaTabela({ linhas, contas, loading, mesAtual }: Props) {
                 <Cabecalho icon={ChartNoAxesColumnIncreasing} fundo="bg-emerald-50" cor="text-emerald-600"
                   titulo="Entradas" sub="Saldo inicial + vendas + resgates + outras entradas" />
                 <Cabecalho icon={TrendingDown} fundo="bg-red-50" cor="text-red-500"
-                  titulo="Saídas" sub="Despesas + DL + aplicações + transf. entre contas + outros" />
+                  titulo="Saídas" sub="Despesas + DL + obra + aplicações + resgates + transf. entre contas" />
                 <Cabecalho icon={Equal} fundo="bg-blue-50" cor="text-blue-600"
                   titulo="Resultado líquido do mês" sub="Entradas menos saídas" />
                 <Cabecalho icon={Coins} fundo="bg-amber-50" cor="text-amber-600"
@@ -239,8 +251,9 @@ export function FluxoCaixaTabela({ linhas, contas, loading, mesAtual }: Props) {
       <p className="border-t border-stone-100 px-5 py-3 text-[11px] leading-relaxed text-stone-400">
         Mesmo cálculo da aba <strong className="text-stone-500">Saldo Disponível</strong> da planilha. Saldos bancários
         <strong className="text-stone-500"> projetados</strong> (incluem o que está a pagar, a receber e provisionado).
-        <strong className="text-stone-500"> Saldo (−) contas do próximo mês</strong> soma só as contas do fluxo de caixa
-        (Cora, Sicredi, Sicredinvest, Sicredi Empresarial e Aplicação Automática) e não conta vendas do mês seguinte.
+        <strong className="text-stone-500"> Saldo (−) contas do próximo mês</strong> não conta vendas do mês seguinte e soma
+        só as contas do fluxo de caixa{contasDoFluxo && <>: <strong className="text-stone-500">{contasDoFluxo}</strong></>} (marcadas em
+        Bancos). As Saídas incluem os resgates de todas essas contas de investimento.
         {temSplit && (
           <> <strong className="text-stone-500">Real.</strong> = já recebido/pago; <strong className="text-stone-500">prov.</strong> = a receber, a pagar e provisionado.</>
         )}

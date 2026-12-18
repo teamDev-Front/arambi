@@ -1,5 +1,5 @@
 "use client";
-// Resumo que abre ao clicar num card do topo do Financeiro (Adri e Ana, 16-dez-2026):
+// Resumo que abre ao clicar num card do topo do Financeiro ou da DL (Adri e Ana, 16-dez-2026):
 // total, quantidade e a relação dos lançamentos daquele recorte. É só consulta: a
 // lista da tela já fica com o mesmo filtro, para fechar e trabalhar (editar, dar baixa).
 
@@ -8,11 +8,21 @@ import { ChevronDown, ChevronUp, FileSearch, Loader2, X } from "lucide-react";
 import { Modal } from "@/components/ui/Modal";
 import { Button } from "@/components/ui/Button";
 import { formatCurrency, formatDate } from "@/lib/utils/format";
-import {
-  listarTransacoesEmpresa, type ListarTransacoesFiltros, type TransacaoEmpresaRich,
-} from "@/lib/queries/financeiro";
 
 const POR_VEZ = 50;
+
+export interface LinhaResumo {
+  id: string;
+  data: string | null;
+  descricao: string | null;
+  quem: string | null;
+  conta: string;
+  contaCod: string;
+  valor: number;
+}
+
+export type OrdemResumo = "asc" | "desc";
+export type BuscarResumo = (pagina: number, porPagina: number, ordem: OrdemResumo) => Promise<{ linhas: LinhaResumo[]; total: number }>;
 
 export interface ResumoCard {
   key: string;
@@ -26,34 +36,38 @@ export interface ResumoCard {
   valorClass: string;
   qtd: number;
   total: number;
-  /** O mesmo recorte que o card aplica na lista da tela. */
-  filtros: ListarTransacoesFiltros;
+  /** Títulos das colunas data, quem e conta (mudam entre Financeiro e DL). */
+  colunas: { data: string; quem: string; conta: string };
+  /** DL: o detalhado é gravado sem sinal — verde pareceria entrada. */
+  valorSemSinal?: boolean;
+  /** Busca com o mesmo recorte que o card aplica na lista da tela. */
+  buscar: BuscarResumo;
 }
 
 /** Montar com `key` do card: cada abertura começa do zero. */
 export function ResumoCardModal({ resumo, onClose }: { resumo: ResumoCard; onClose: () => void }) {
-  const [ordem, setOrdem] = useState<"asc" | "desc">("asc");
-  const [dados, setDados] = useState<{ ordem: "asc" | "desc"; rows: TransacaoEmpresaRich[]; total: number; pagina: number } | null>(null);
+  const [ordem, setOrdem] = useState<OrdemResumo>("asc");
+  const [dados, setDados] = useState<{ ordem: OrdemResumo; rows: LinhaResumo[]; total: number; pagina: number } | null>(null);
   const [erro, setErro] = useState<string | null>(null);
   const [buscandoMais, setBuscandoMais] = useState(false);
-  const { filtros } = resumo;
+  const { buscar, colunas } = resumo;
 
   useEffect(() => {
     let vivo = true;
-    listarTransacoesEmpresa(filtros, 1, POR_VEZ, ordem)
-      .then((r) => { if (vivo) { setDados({ ordem, rows: r.rows, total: r.total, pagina: 1 }); setErro(null); } })
+    buscar(1, POR_VEZ, ordem)
+      .then((r) => { if (vivo) { setDados({ ordem, rows: r.linhas, total: r.total, pagina: 1 }); setErro(null); } })
       .catch((e: unknown) => { if (vivo) setErro((e as Error).message ?? String(e)); });
     return () => { vivo = false; };
-  }, [filtros, ordem]);
+  }, [buscar, ordem]);
 
   async function mostrarMais() {
     if (!dados || buscandoMais) return;
     setBuscandoMais(true);
     try {
-      const r = await listarTransacoesEmpresa(filtros, dados.pagina + 1, POR_VEZ, dados.ordem);
+      const r = await buscar(dados.pagina + 1, POR_VEZ, dados.ordem);
       // Trocou a ordem no meio do caminho: esta página é da ordem antiga, descarta.
       setDados((d) => (d && d.ordem === dados.ordem && d.pagina === dados.pagina
-        ? { ...d, rows: [...d.rows, ...r.rows], total: r.total, pagina: d.pagina + 1 } : d));
+        ? { ...d, rows: [...d.rows, ...r.linhas], total: r.total, pagina: d.pagina + 1 } : d));
     } catch (e: unknown) {
       setErro((e as Error).message ?? String(e));
     } finally {
@@ -95,13 +109,13 @@ export function ResumoCardModal({ resumo, onClose }: { resumo: ResumoCard; onClo
                 <th className="px-3 py-2 font-semibold">
                   <button type="button" onClick={() => setOrdem((o) => (o === "asc" ? "desc" : "asc"))}
                     className="inline-flex items-center gap-1 uppercase tracking-wide hover:text-stone-800"
-                    title={ordem === "asc" ? "Do vencimento mais antigo ao mais novo. Clique para inverter." : "Do vencimento mais novo ao mais antigo. Clique para inverter."}>
-                    Vencimento {ordem === "asc" ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                    title={ordem === "asc" ? "Da data mais antiga à mais nova. Clique para inverter." : "Da data mais nova à mais antiga. Clique para inverter."}>
+                    {colunas.data} {ordem === "asc" ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
                   </button>
                 </th>
                 <th className="px-3 py-2 font-semibold">Descrição</th>
-                <th className="px-3 py-2 font-semibold">Fornecedor</th>
-                <th className="px-3 py-2 font-semibold">Conta</th>
+                <th className="px-3 py-2 font-semibold">{colunas.quem}</th>
+                <th className="px-3 py-2 font-semibold">{colunas.conta}</th>
                 <th className="px-3 py-2 font-semibold text-right">Valor (R$)</th>
               </tr>
             </thead>
@@ -118,15 +132,15 @@ export function ResumoCardModal({ resumo, onClose }: { resumo: ResumoCard; onClo
                 </td></tr>
               ) : dados.rows.map((t) => (
                 <tr key={t.id} className="border-t border-stone-100">
-                  <td className="px-3 py-2 whitespace-nowrap text-stone-600">{formatDate(t.data)}</td>
+                  <td className="px-3 py-2 whitespace-nowrap text-stone-600">{t.data ? formatDate(t.data) : "—"}</td>
                   <td className="px-3 py-2 text-stone-800">{t.descricao || "—"}</td>
-                  <td className="px-3 py-2 text-stone-600">{t.fornecedor_nome || "—"}</td>
+                  <td className="px-3 py-2 text-stone-600">{t.quem || "—"}</td>
                   <td className="px-3 py-2 text-stone-600">
-                    {t.conta_contabil?.nome ?? t.conta_contabil_cod}
-                    <span className="block text-[10px] text-stone-400">{t.conta_contabil_cod}</span>
+                    {t.conta}
+                    <span className="block text-[10px] text-stone-400">{t.contaCod}</span>
                   </td>
-                  <td className={`px-3 py-2 text-right tabular-nums whitespace-nowrap font-medium ${Number(t.valor) < 0 ? "text-red-600" : "text-emerald-700"}`}>
-                    {formatCurrency(Number(t.valor))}
+                  <td className={`px-3 py-2 text-right tabular-nums whitespace-nowrap font-medium ${resumo.valorSemSinal ? "text-stone-800" : t.valor < 0 ? "text-red-600" : "text-emerald-700"}`}>
+                    {formatCurrency(t.valor)}
                   </td>
                 </tr>
               ))}

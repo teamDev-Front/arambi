@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/Button";
 import { Badge, type BadgeVariant } from "@/components/ui/Badge";
 import { KpiCard } from "@/components/ui/KpiCard";
 import { Modal } from "@/components/ui/Modal";
+import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { Input, Select } from "@/components/ui/Input";
 import { Pagination } from "@/components/ui/Pagination";
 import { Tooltip } from "@/components/ui/Tooltip";
@@ -93,6 +94,8 @@ export function BancosPage() {
   const [empForm, setEmpForm] = useState<CbeForm>(EMPTY_EMPRESA);
   const empGuard = useUnsavedGuard(empModalOpen, empForm, () => setEmpModalOpen(false));
   const [empSaving, setEmpSaving] = useState(false);
+  // Desmarcar "Compõe o Saldo Fluxo de Caixa" muda os meses já fechados (18-dez): confirma antes.
+  const [confirmarSairDoFluxo, setConfirmarSairDoFluxo] = useState(false);
 
   // ------- socio -------
   const [socios, setSocios] = useState<SocioRow[]>([]);
@@ -212,12 +215,18 @@ export function BancosPage() {
     });
     setEmpModalOpen(true);
   }
-  async function saveEmpresa() {
+  async function saveEmpresa(confirmado = false) {
     if (!podeEditar) return;
     if (!empForm.nome.trim()) {
       toast.warning("Nome obrigatório", "Preencha o nome da conta (ex: 'Banco Cora (0001)')");
       return;
     }
+    const original = empresaRows.find((c) => c.id === empEditId);
+    if (!confirmado && original?.compoe_fluxo_caixa && !empForm.compoe_fluxo_caixa) {
+      setConfirmarSairDoFluxo(true);
+      return;
+    }
+    setConfirmarSairDoFluxo(false);
     setEmpSaving(true);
     type Payload = Database["public"]["Tables"]["contas_bancarias_empresa"]["Insert"];
     const payload: Payload = {
@@ -775,8 +784,9 @@ export function BancosPage() {
             <span className="text-sm text-stone-700">
               Compõe o Saldo Fluxo de Caixa
               <span className="block text-xs text-stone-400">
-                Entra no card &quot;Saldo Fluxo de Caixa&quot; da Home e no &quot;Saldo (−) contas do próximo mês&quot;
-                (padrão da planilha: Cora, Sicredi, Sicredinvest, Sicredi Empresarial e Aplicação Automática).
+                Entra no &quot;Saldo Fluxo de Caixa&quot; da Home e nas Saídas e saldos do Fluxo de Caixa, em todos os
+                meses. Padrão da planilha: todas, menos Inter e XP. Conta encerrada continua marcada: com saldo zero
+                ela não muda os próximos meses, e os meses em que foi usada continuam certos.
               </span>
             </span>
           </label>
@@ -784,13 +794,23 @@ export function BancosPage() {
           <div className="flex gap-3 justify-end pt-2">
             <Button variant="ghost" onClick={empGuard.requestClose}>{podeEditar ? "Cancelar" : "Fechar"}</Button>
             {podeEditar && (
-              <Button onClick={saveEmpresa} loading={empSaving} disabled={empSaving}>
+              <Button onClick={() => saveEmpresa()} loading={empSaving} disabled={empSaving}>
                 {empEditId ? "Salvar Alterações" : "Adicionar"}
               </Button>
             )}
           </div>
         </div>
       </Modal>
+
+      <ConfirmDialog
+        open={confirmarSairDoFluxo}
+        title={`Tirar "${empForm.apelido || empForm.nome}" do Fluxo de Caixa?`}
+        description={"Isso muda TODOS os meses, inclusive os já fechados: os resgates desta conta saem das Saídas e o saldo dela deixa de ser somado.\n\nSe a conta só foi encerrada, deixe marcada e desmarque apenas \"Conta ativa\"."}
+        confirmText="Tirar mesmo assim"
+        cancelText="Voltar"
+        onConfirm={() => saveEmpresa(true)}
+        onCancel={() => setConfirmarSairDoFluxo(false)}
+      />
 
       {/* Modal — Sócio */}
       <Modal

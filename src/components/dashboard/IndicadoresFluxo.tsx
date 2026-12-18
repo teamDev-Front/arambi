@@ -106,7 +106,7 @@ export function IndicadoresFluxo({ linhas, meses, mesAtual, semDespesaVariavel }
       titulo: "Saldo Fluxo de Caixa",
       valor: ind.saldoFluxo,
       detalhe: `fim de ${rotuloMes(ind.mesSaldo)} · projetado`,
-      ajuda: "Cora + Sicredi + Sicredinvest + Sicredi Empresarial + Sicredi Aplicação Automática: saldo projetado no fim do mês (inclui o que está a pagar, a receber e provisionado). As contas que entram nessa soma são marcadas em Bancos.",
+      ajuda: "Saldo projetado no fim do mês (inclui o que está a pagar, a receber e provisionado) das contas marcadas em Bancos como \"Compõe o Saldo Fluxo de Caixa\": Cora e as contas Sicredi. Inter e XP ficam de fora.",
       icon: Wallet,
       cor: "text-blue-700", fundo: "bg-blue-50", iconeCor: "text-blue-600",
     },
