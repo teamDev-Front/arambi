@@ -758,7 +758,9 @@ export type AnexoRow = {
   id: string;
   transacao_empresa_id: string | null;
   transacao_socio_id: string | null;
-  tipo: "nf" | "boleto" | "comprovante" | "outro";
+  tipo: "nf" | "boleto" | "termo_transferencia" | "comprovante" | "outro";
+  /** Vários tipos no mesmo arquivo (0078); `tipo` = o primeiro. Ausente antes da migration. */
+  tipos?: ("nf" | "boleto" | "termo_transferencia" | "comprovante" | "outro")[];
   nome_arquivo: string;
   mime: string;
   tamanho: number;

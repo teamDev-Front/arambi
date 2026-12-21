@@ -100,7 +100,10 @@ function aplicarEscopo<T>(query: T, scope: ReportScope | undefined, mesFallback:
  * (/api/anexos/<id>): pede login e confere a permissão, como qualquer tela.
  * Sem a tabela (antes da 0075) ou em qualquer erro, a capa sai sem links.
  */
-const ORDEM_TIPO_ANEXO = ["comprovante", "nf", "boleto", "outro"];
+const ORDEM_TIPO_ANEXO = ["comprovante", "nf", "boleto", "termo_transferencia", "outro"];
+/** Melhor posição entre os tipos do arquivo (0078: um arquivo pode ter vários). */
+const rankAnexo = (a: { tipo: string; tipos?: string[] | null }) =>
+  Math.min(...(a.tipos?.length ? a.tipos : [a.tipo]).map((t) => { const i = ORDEM_TIPO_ANEXO.indexOf(t); return i < 0 ? 99 : i; }));
 async function linksDeAnexos(
   supabase: SupabaseClient<Database>,
   origem: "empresa" | "dl",
@@ -115,19 +118,19 @@ async function linksDeAnexos(
     const partes = await emLotes(unicos, async (lote) => {
       const { data, error } = await supabase
         .from("anexos")
-        .select("id, transacao_empresa_id, transacao_socio_id, tipo")
+        .select("*")
         .in(col, lote)
         .eq("status", "ativo");
       if (error) throw new Error(error.message);
-      return (data ?? []) as { id: string; transacao_empresa_id: string | null; transacao_socio_id: string | null; tipo: string }[];
+      return (data ?? []) as { id: string; transacao_empresa_id: string | null; transacao_socio_id: string | null; tipo: string; tipos?: string[] | null }[];
     });
-    const porLanc = new Map<string, { id: string; tipo: string }[]>();
+    const porLanc = new Map<string, { id: string; tipo: string; tipos?: string[] | null }[]>();
     for (const a of partes.flat()) {
       const lid = (origem === "empresa" ? a.transacao_empresa_id : a.transacao_socio_id) ?? "";
       porLanc.set(lid, [...(porLanc.get(lid) ?? []), a]);
     }
     for (const [lid, lista] of porLanc) {
-      const melhor = [...lista].sort((x, y) => ORDEM_TIPO_ANEXO.indexOf(x.tipo) - ORDEM_TIPO_ANEXO.indexOf(y.tipo))[0];
+      const melhor = [...lista].sort((x, y) => rankAnexo(x) - rankAnexo(y))[0];
       mapa.set(lid, { url: `${base}/api/anexos/${melhor.id}`, qtd: lista.length });
     }
   } catch {

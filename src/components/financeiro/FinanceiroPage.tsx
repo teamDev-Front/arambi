@@ -73,6 +73,8 @@ import {
   aplicarCampoEmMassa,
   restaurarCampoEmMassa,
   substituirDescricaoEmMassa,
+  aplicarValorEmMassa,
+  restaurarValoresEmMassa,
   restaurarDescricoes,
   resumirContasPagas,
   type CampoEmMassa,
@@ -493,13 +495,14 @@ export function FinanceiroPage() {
 
   // ---- status em massa dos selecionados (RF 23-jul) ----
   // "Alterar…" (Adri, 30-out): escolhe O QUE mudar e só então o valor.
-  const [bulkCampo, setBulkCampo] = useState<"" | "status" | "banco" | "vencimento" | "origem" | "descricao">("");
+  const [bulkCampo, setBulkCampo] = useState<"" | "status" | "banco" | "vencimento" | "origem" | "descricao" | "valor">("");
   // Trocar texto na descrição (docx 11.12, item 2.1 — depois do "Espelhar ano").
   const [bulkDe, setBulkDe] = useState("");
   const [bulkPara, setBulkPara] = useState("");
   const [bulkStatus, setBulkStatus] = useState("");
   const [bulkBanco, setBulkBanco] = useState("");
   const [bulkVencimento, setBulkVencimento] = useState("");
+  const [bulkValor, setBulkValor] = useState("");
   const [bulkOrigem, setBulkOrigem] = useState(SEM_ORIGEM_ESCOLHIDA);
   const [bulkBusy, setBulkBusy] = useState(false);
   // ---- exclusão em massa dos selecionados (RF 24-jul) ----
@@ -1270,7 +1273,7 @@ export function FinanceiroPage() {
     let ok = 0;
     for (const p of fila) {
       try {
-        await enviarAnexo("empresa", lancamentoId, p.tipo, p.arquivo);
+        await enviarAnexo("empresa", lancamentoId, p.tipos, p.arquivo);
         ok++;
       } catch (e: unknown) {
         toast.error("Documento não enviado", `${(e as Error).message ?? String(e)} Abra o lançamento e anexe de novo.`);
@@ -1724,7 +1727,42 @@ export function FinanceiroPage() {
     }
   }
 
+  // ---- mesmo valor em todos os selecionados (Adri, 21-dez) ----
+  async function aplicarValorSelecionados() {
+    const valor = Math.abs(Number(bulkValor));
+    if (!podeEditar || selectedIds.size === 0 || !(valor > 0)) return;
+    setBulkBusy(true);
+    try {
+      const r = await aplicarValorEmMassa(Array.from(selectedIds), valor);
+      const um = r.automaticos === 1;
+      const extra = r.automaticos > 0
+        ? ` ${r.automaticos} lançamento${um ? "" : "s"} automático${um ? "" : "s"} (${r.tiposAutomaticos.join(", ")}) ${um ? "ficou como estava" : "ficaram como estavam"} — o sistema cuida dele${um ? "" : "s"}.`
+        : "";
+      if (r.alterados === 0) {
+        toast.info("Nada a alterar", r.jaIguais > 0
+          ? `Os selecionados já estavam com ${formatCurrency(valor)}.${extra}`
+          : `Os selecionados são lançamentos automáticos — o sistema cuida deles.${extra}`);
+      } else {
+        toast.desfazer("Valor aplicado",
+          `${r.alterados} lançamento${r.alterados === 1 ? "" : "s"} com ${formatCurrency(valor)} (saídas continuam saídas).${extra}`,
+          async () => {
+            await restaurarValoresEmMassa(r.anteriores);
+            await Promise.all([fetchData(), fetchSaldos(), fetchIndicadores()]);
+            toast.info("Alteração revertida", "Os lançamentos voltaram ao valor anterior.");
+          });
+      }
+      limparSelecao();
+      setBulkCampo(""); setBulkValor("");
+      await Promise.all([fetchData(), fetchSaldos(), fetchIndicadores()]);
+    } catch (e: unknown) {
+      toast.error("Não foi possível aplicar o valor", (e as Error).message ?? String(e));
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
   const bulkPronto = (bulkCampo === "status" && !!bulkStatus)
+    || (bulkCampo === "valor" && Math.abs(Number(bulkValor)) > 0)
     || (bulkCampo === "banco" && !!bulkBanco)
     || (bulkCampo === "vencimento" && !!bulkVencimento)
     || (bulkCampo === "origem" && bulkOrigem !== SEM_ORIGEM_ESCOLHIDA)
@@ -1736,6 +1774,7 @@ export function FinanceiroPage() {
     if (bulkCampo === "vencimento") return aplicarCampoSelecionados("data");
     if (bulkCampo === "origem") return aplicarOrigemEmMassa();
     if (bulkCampo === "descricao") return aplicarDescricaoEmMassa();
+    if (bulkCampo === "valor") return aplicarValorSelecionados();
   }
 
   // ---- exclusão em massa dos selecionados (RF 24-jul) ----
@@ -2365,7 +2404,22 @@ export function FinanceiroPage() {
                   <option value="vencimento">Data de vencimento</option>
                   {suportaOrigem && sicrediCorrente && <option value="origem">Origem do recurso</option>}
                   <option value="descricao">Descrição (trocar texto)</option>
+                  <option value="valor">Valor</option>
                 </select>
+                {bulkCampo === "valor" && (
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    min="0.01"
+                    step="0.01"
+                    value={bulkValor}
+                    onChange={(e) => setBulkValor(e.target.value)}
+                    placeholder="Valor (R$)"
+                    aria-label="Novo valor para os selecionados"
+                    className="h-7 w-32 rounded-lg border border-stone-200 px-2 text-xs bg-white"
+                    title="O mesmo valor em todos os selecionados. Saída continua saída e entrada continua entrada; lançamentos automáticos ficam de fora."
+                  />
+                )}
                 {bulkCampo === "descricao" && (
                   <>
                     <input

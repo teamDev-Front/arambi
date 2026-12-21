@@ -30,7 +30,7 @@ import { CardIndicador, QtdCard } from "@/components/ui/CardIndicador";
 import { ResumoCardModal, type BuscarResumo, type ResumoCard } from "@/components/ui/ResumoCardModal";
 import {
   listarDetalhado, criarDetalhado, atualizarDetalhado, deletarDetalhado,
-  atualizarDetalhadoEmMassa, deletarDetalhadoEmMassa, obterResumoMensal, obterResumoMeses, obterGlobalEmpresaMes,
+  atualizarDetalhadoEmMassa, substituirDescricaoDetalhadoEmMassa, deletarDetalhadoEmMassa, obterResumoMensal, obterResumoMeses, obterGlobalEmpresaMes,
   listarRepassesDoMes, consolidarRepasse, desfazerRepasse, concluirRepasse, religarSyncDl,
   listarSocios, listarClassificacoesPessoais, listarContasDoSocio, listarContasSociosParaFiltro,
   listarMesesDetalhado, resumirRecorteCapaSocio,
@@ -386,7 +386,11 @@ export function DistribuicaoPage() {
   // ---- seleção / ações em massa ----
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   // "Alterar…" (Adri, 30-out): escolhe O QUE mudar, depois o valor, e Aplicar.
-  const [bulkCampo, setBulkCampo] = useState<"" | "status" | "repasse" | "vencimento" | "competencia">("");
+  const [bulkCampo, setBulkCampo] = useState<"" | "status" | "repasse" | "vencimento" | "competencia" | "valor" | "descricao">("");
+  // Valor e descrição em massa (Adri, 21-dez — igual ao Financeiro).
+  const [bulkValor, setBulkValor] = useState("");
+  const [bulkDe, setBulkDe] = useState("");
+  const [bulkPara, setBulkPara] = useState("");
   const [bulkVencimento, setBulkVencimento] = useState("");
   const [bulkVencDespesa, setBulkVencDespesa] = useState("");
   const [bulkCompetencia, setBulkCompetencia] = useState("");
@@ -735,7 +739,7 @@ export function DistribuicaoPage() {
 
   // ---- ações em massa ----
   async function aplicarEmMassa(
-    payload: { status?: StatusDL; data_vencimento?: string; data_vencimento_despesa?: string; data?: string },
+    payload: { status?: StatusDL; data_vencimento?: string; data_vencimento_despesa?: string; data?: string; valor?: number },
     rotulo: string,
   ) {
     if (!podeEditar) return;
@@ -769,10 +773,50 @@ export function DistribuicaoPage() {
         toast.info("Alteração revertida", `${anteriores.length} lançamento${anteriores.length === 1 ? "" : "s"} voltou como estava.`);
       });
       setSelectedIds(new Set());
-      setBulkCampo(""); setBulkStatusSel(""); setBulkVencimento(""); setBulkVencDespesa(""); setBulkCompetencia("");
+      setBulkCampo(""); setBulkStatusSel(""); setBulkVencimento(""); setBulkVencDespesa(""); setBulkCompetencia(""); setBulkValor("");
       await fetchData();
     } catch (e: unknown) {
       toast.error("Não foi possível atualizar", (e as Error).message ?? String(e));
+    } finally {
+      setBulkBusy(false);
+    }
+  }
+
+  // ---- descrição em massa: trocar um texto por outro (21-dez, igual ao Financeiro) ----
+  async function aplicarDescricaoEmMassa() {
+    if (!podeEditar || selectedIds.size === 0 || !bulkDe) return;
+    const de = bulkDe;
+    const para = bulkPara;
+    const alvos = selecionadosEditaveis.filter((r) => (r.descricao ?? "").includes(de));
+    if (alvos.length === 0) {
+      toast.info("Nada a alterar", selecionadosEditaveis.length === 0
+        ? "Todos os selecionados já foram consolidados em repasse — desfaça o repasse para poder alterá-los."
+        : `Nenhum dos selecionados tem "${de}" na descrição (a busca diferencia maiúsculas).`);
+      return;
+    }
+    const anteriores = alvos;
+    setBulkBusy(true);
+    try {
+      const n = await substituirDescricaoDetalhadoEmMassa(alvos.map((r) => ({ id: r.id, descricao: r.descricao })), de, para);
+      if (selecionadosBloqueados > 0) {
+        toast.info(
+          `${selecionadosBloqueados} consolidado${selecionadosBloqueados === 1 ? "" : "s"} não alterado${selecionadosBloqueados === 1 ? "" : "s"}`,
+          "Lançamentos já consolidados em repasse ficam de fora das ações em massa. Desfaça o repasse para alterá-los.",
+        );
+      }
+      toast.desfazer("Descrição alterada", `${n} lançamento${n === 1 ? "" : "s"}: "${de}" → "${para}".`, async () => {
+        for (const a of anteriores) await desfazerEdicao("transacoes_socio", a);
+        await fetchData();
+        toast.info("Alteração revertida", "As descrições voltaram ao texto anterior.");
+      });
+      setSelectedIds(new Set());
+      setBulkCampo(""); setBulkDe(""); setBulkPara("");
+      await fetchData();
+    } catch (e: unknown) {
+      // Grava linha a linha: se uma falhou, volta as que já tinham mudado.
+      for (const a of anteriores) await desfazerEdicao("transacoes_socio", a).catch(() => undefined);
+      await fetchData();
+      toast.error("Não foi possível alterar as descrições", `${(e as Error).message ?? String(e)} Nenhuma descrição foi alterada.`);
     } finally {
       setBulkBusy(false);
     }
@@ -1760,7 +1804,47 @@ export function DistribuicaoPage() {
               <option value="repasse">Data do repasse</option>
               <option value="vencimento">Data de vencimento</option>
               <option value="competencia">Competência</option>
+              <option value="valor">Valor</option>
+              <option value="descricao">Descrição (trocar texto)</option>
             </select>
+            {bulkCampo === "valor" && (
+              <input
+                type="number"
+                inputMode="decimal"
+                min="0.01"
+                step="0.01"
+                value={bulkValor}
+                onChange={(e) => setBulkValor(e.target.value)}
+                placeholder="Valor (R$)"
+                aria-label="Novo valor para os selecionados"
+                className="h-7 w-32 rounded-lg border border-stone-200 px-2 text-xs bg-white"
+                title="O mesmo valor em todos os selecionados (os consolidados em repasse ficam de fora)"
+              />
+            )}
+            {bulkCampo === "descricao" && (
+              <>
+                <input
+                  type="text"
+                  value={bulkDe}
+                  onChange={(e) => setBulkDe(e.target.value)}
+                  placeholder="Trocar (ex.: 8/12)"
+                  maxLength={200}
+                  aria-label="Texto a trocar na descrição"
+                  className="h-7 w-36 rounded-lg border border-stone-200 px-2 text-xs bg-white"
+                  title="Texto a localizar na descrição dos selecionados (diferencia maiúsculas)"
+                />
+                <input
+                  type="text"
+                  value={bulkPara}
+                  onChange={(e) => setBulkPara(e.target.value)}
+                  placeholder="por (ex.: 9/12)"
+                  maxLength={200}
+                  aria-label="Novo texto da descrição"
+                  className="h-7 w-36 rounded-lg border border-stone-200 px-2 text-xs bg-white"
+                  title="Novo texto (vazio = apagar o trecho)"
+                />
+              </>
+            )}
             {bulkCampo === "status" && (
               <select
                 value={bulkStatusSel}
@@ -1806,7 +1890,9 @@ export function DistribuicaoPage() {
                   (bulkCampo === "status" && bulkStatusSel)
                   || (bulkCampo === "repasse" && bulkVencimento)
                   || (bulkCampo === "vencimento" && bulkVencDespesa)
-                  || (bulkCampo === "competencia" && bulkCompetencia))}
+                  || (bulkCampo === "competencia" && bulkCompetencia)
+                  || (bulkCampo === "valor" && Math.abs(Number(bulkValor)) > 0)
+                  || (bulkCampo === "descricao" && bulkDe && bulkDe !== bulkPara))}
                 loading={bulkBusy}
                 onClick={() => {
                   if (bulkCampo === "status") {
@@ -1818,6 +1904,11 @@ export function DistribuicaoPage() {
                     aplicarEmMassa({ data_vencimento_despesa: bulkVencDespesa }, "Vencimento aplicado");
                   } else if (bulkCampo === "competencia") {
                     aplicarEmMassa({ data: `${bulkCompetencia}-01` }, `Competência ${mesHumano(bulkCompetencia)} aplicada`);
+                  } else if (bulkCampo === "valor") {
+                    const valor = Math.round(Math.abs(Number(bulkValor)) * 100) / 100;
+                    aplicarEmMassa({ valor }, `Valor ${formatCurrency(valor)} aplicado`);
+                  } else if (bulkCampo === "descricao") {
+                    void aplicarDescricaoEmMassa();
                   }
                 }}
                 title="Aplica a alteração em todos os lançamentos selecionados de uma vez">

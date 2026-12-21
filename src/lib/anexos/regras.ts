@@ -2,17 +2,49 @@
 // O servidor confere tudo de novo: a tela só evita uma ida e volta inútil.
 
 export type OrigemAnexo = "empresa" | "dl";
-export type TipoAnexo = "nf" | "boleto" | "comprovante" | "outro";
+export type TipoAnexo = "nf" | "boleto" | "termo_transferencia" | "comprovante" | "outro";
 
+/**
+ * Tipos do documento, na ordem em que aparecem (Adri, 21-dez). Um arquivo pode
+ * ter vários — ela junta NF + boleto + termo no mesmo PDF (migration 0078).
+ * "Outros" cobre guia (DARF), orçamento, pedido, contrato, recibo…
+ */
 export const TIPOS_ANEXO: { value: TipoAnexo; label: string }[] = [
-  { value: "nf", label: "Nota fiscal" },
+  { value: "nf", label: "Nota Fiscal" },
   { value: "boleto", label: "Boleto" },
+  { value: "termo_transferencia", label: "Termo de Transferência Bancária" },
   { value: "comprovante", label: "Comprovante" },
-  { value: "outro", label: "Outro" },
+  { value: "outro", label: "Outros" },
 ];
 
 export function rotuloTipoAnexo(tipo: string): string {
-  return TIPOS_ANEXO.find((t) => t.value === tipo)?.label ?? "Outro";
+  return TIPOS_ANEXO.find((t) => t.value === tipo)?.label ?? "Outros";
+}
+
+/**
+ * Lista de tipos válida: sem repetição, na ordem fixa, de 1 a 5. null = inválida
+ * (vazia ou com tipo que não existe). Aceita um tipo solto (app antigo).
+ */
+export function normalizarTipos(raw: unknown): TipoAnexo[] | null {
+  const lista = Array.isArray(raw) ? raw : typeof raw === "string" ? [raw] : [];
+  if (lista.length === 0 || !lista.every((t) => TIPOS_ANEXO.some((x) => x.value === t))) return null;
+  const unicos = TIPOS_ANEXO.map((t) => t.value).filter((v) => lista.includes(v));
+  return unicos.length >= 1 && unicos.length <= 5 ? unicos : null;
+}
+
+/** Tipos de um anexo gravado; antes da 0078 só existe a coluna `tipo`. */
+export function tiposDoAnexo(a: { tipo: string; tipos?: string[] | null }): TipoAnexo[] {
+  return normalizarTipos(a.tipos?.length ? a.tipos : [a.tipo]) ?? ["outro"];
+}
+
+/** "Nota Fiscal + Boleto" */
+export function rotuloTipos(tipos: TipoAnexo[]): string {
+  return tipos.map(rotuloTipoAnexo).join(" + ");
+}
+
+/** A coluna anexos.tipos ainda não existe (deploy antes da migration 0078)? */
+export function semColunaTipos(err: { code?: string; message?: string } | null | undefined): boolean {
+  return !!err && (err.code === "PGRST204" || err.code === "42703") && /tipos/.test(err.message ?? "");
 }
 
 export const ANEXO_MAX_BYTES = 10 * 1024 * 1024;

@@ -1033,6 +1033,103 @@ export async function restaurarCampoEmMassa(campo: CampoEmMassa, anteriores: Cam
 }
 
 // ----------------------------------------------------------------------------
+// Mesmo VALOR em todos os selecionados (Adri, 21-dez — ajuda depois do "Espelhar
+// ano"). O sinal de cada um fica: saída continua saída, entrada continua
+// entrada. Linhas das automações ficam de fora, como no banco e no vencimento.
+// ----------------------------------------------------------------------------
+export interface ValorAnterior { id: string; valor: number }
+
+export interface ResultadoValorEmMassa {
+  alterados: number;
+  automaticos: number;
+  tiposAutomaticos: string[];
+  jaIguais: number;
+  /** Valor de cada alterado ANTES — o que o "Desfazer" restaura. */
+  anteriores: ValorAnterior[];
+}
+
+/** Grava cada grupo de mesmo valor de uma vez; se um grupo falha, desfaz os anteriores. */
+async function gravarValores(supabase: ReturnType<typeof createClient>, grupos: Map<number, string[]>): Promise<number> {
+  const feitos: { ids: string[] }[] = [];
+  let total = 0;
+  try {
+    for (const [valor, ids] of grupos) {
+      const partes = await emLotes(ids, async (lote) => {
+        const { data, error } = await supabase
+          .from("transacoes_empresa")
+          .update({ valor })
+          .in("id", lote)
+          .select("id");
+        if (error) throw error;
+        return data?.length ?? 0;
+      });
+      feitos.push({ ids });
+      total += partes.reduce((s, x) => s + x, 0);
+    }
+  } catch (e) {
+    if (feitos.length > 0) (e as { feitos?: typeof feitos }).feitos = feitos;
+    throw e;
+  }
+  return total;
+}
+
+export async function aplicarValorEmMassa(ids: string[], valorAbs: number): Promise<ResultadoValorEmMassa> {
+  const vazio = { alterados: 0, automaticos: 0, tiposAutomaticos: [], jaIguais: 0, anteriores: [] };
+  if (ids.length === 0 || !(valorAbs > 0)) return vazio;
+  const supabase = createClient();
+  const atuais = (await emLotes(ids, async (lote) => {
+    const { data, error } = await supabase
+      .from("transacoes_empresa")
+      .select("id, valor, conta_contabil_cod, origem_planilha")
+      .in("id", lote);
+    if (error) throw error;
+    return (data ?? []) as { id: string; valor: number; conta_contabil_cod: string; origem_planilha: string | null }[];
+  })).flat();
+
+  const editaveis = atuais.filter((r) => !ehLinhaAutomatica(r.origem_planilha));
+  const tiposAutomaticos = Array.from(new Set(
+    atuais.filter((r) => ehLinhaAutomatica(r.origem_planilha)).map((r) => tipoDaAutomatica(r.origem_planilha as string)),
+  ));
+  // Sinal do próprio lançamento; valor zerado segue o grupo da conta (2 = saída).
+  const novoDe = (r: { valor: number; conta_contabil_cod: string }) => {
+    const v = Number(r.valor);
+    const saida = v < 0 || (v === 0 && String(r.conta_contabil_cod).startsWith("2"));
+    return Math.round((saida ? -valorAbs : valorAbs) * 100) / 100;
+  };
+  const mudam = editaveis.filter((r) => Number(r.valor) !== novoDe(r));
+  const anteriores = mudam.map((r) => ({ id: r.id, valor: Number(r.valor) }));
+
+  const grupos = new Map<number, string[]>();
+  for (const r of mudam) grupos.set(novoDe(r), [...(grupos.get(novoDe(r)) ?? []), r.id]);
+  let alterados: number;
+  try {
+    alterados = await gravarValores(supabase, grupos);
+  } catch (e) {
+    // Um grupo gravou e o outro não: volta o que já tinha mudado (nada fica pela metade).
+    if ((e as { feitos?: unknown[] }).feitos) {
+      const gravados = new Set(((e as { feitos: { ids: string[] }[] }).feitos).flatMap((f) => f.ids));
+      await restaurarValoresEmMassa(anteriores.filter((a) => gravados.has(a.id))).catch(() => undefined);
+    }
+    throw e;
+  }
+  return {
+    alterados,
+    automaticos: atuais.length - editaveis.length,
+    tiposAutomaticos,
+    jaIguais: editaveis.length - mudam.length,
+    anteriores,
+  };
+}
+
+/** Desfaz o valor em massa: cada lançamento volta ao valor que tinha. */
+export async function restaurarValoresEmMassa(anteriores: ValorAnterior[]): Promise<void> {
+  if (anteriores.length === 0) return;
+  const grupos = new Map<number, string[]>();
+  for (const a of anteriores) grupos.set(a.valor, [...(grupos.get(a.valor) ?? []), a.id]);
+  await gravarValores(createClient(), grupos);
+}
+
+// ----------------------------------------------------------------------------
 // Trocar texto na descrição em lote (docx 11.12, item 2.1 — depois do "Espelhar
 // ano"). O banco faz a troca (fn_substituir_descricao, 0074) e ignora as linhas
 // das automações. Antes, guarda a descrição de cada um para o "Desfazer".

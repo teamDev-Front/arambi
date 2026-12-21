@@ -3,7 +3,7 @@
 // GET     → 302 para um link assinado de 5 min no Backblaze B2 (abre no
 //           navegador; ?download=1 baixa). Quem vê o módulo do lançamento abre.
 //           É também o link que vai na capa: pede login como qualquer tela.
-// PATCH   { tipo } → troca o tipo do documento (NF, boleto, comprovante, outro).
+// PATCH   { tipos: [..] } → troca os tipos do documento (0078; { tipo } ainda vale).
 // DELETE  → apaga o arquivo no B2 (todas as versões) e o cadastro.
 //
 // Erros: 400 · 401 · 403 · 404 · 409 (ainda não confirmado) · 503 (B2) · 500
@@ -12,7 +12,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { autorizarApi, registrarLog } from "@/lib/acessos/servidor";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { apagarArquivo, configB2, urlDeLeitura } from "@/lib/anexos/b2";
-import { TIPOS_ANEXO, type TipoAnexo } from "@/lib/anexos/regras";
+import { normalizarTipos, semColunaTipos } from "@/lib/anexos/regras";
 import {
   MODULO_DA_ORIGEM, NAO_CONFIGURADO, carregarAnexo, erro, origemDoAnexo,
 } from "@/lib/anexos/servidor";
@@ -49,14 +49,14 @@ export async function GET(req: NextRequest, ctx: Ctx) {
 
 export async function PATCH(req: NextRequest, ctx: Ctx) {
   const { id } = await ctx.params;
-  let corpo: { tipo?: unknown };
+  let corpo: { tipo?: unknown; tipos?: unknown };
   try {
-    corpo = (await req.json()) as { tipo?: unknown };
+    corpo = (await req.json()) as { tipo?: unknown; tipos?: unknown };
   } catch {
     return erro(400, "Body JSON inválido.");
   }
-  const tipo = TIPOS_ANEXO.some((t) => t.value === corpo.tipo) ? (corpo.tipo as TipoAnexo) : null;
-  if (!tipo) return erro(400, "Tipo inválido.");
+  const tipos = normalizarTipos(corpo.tipos ?? corpo.tipo);
+  if (!tipos) return erro(400, "Escolha pelo menos um tipo válido.");
 
   const anexo = await carregarAnexo(id).catch(() => null);
   const auth = await autorizarApi({
@@ -67,9 +67,13 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
   if (!anexo) return erro(404, "Anexo não encontrado.");
 
   const admin = createAdminClient();
-  const { error } = await admin.from("anexos").update({ tipo }).eq("id", anexo.id);
+  let { error } = await admin.from("anexos").update({ tipo: tipos[0], tipos }).eq("id", anexo.id);
+  if (semColunaTipos(error)) {
+    // Deploy antes da 0078: guarda só o primeiro tipo.
+    ({ error } = await admin.from("anexos").update({ tipo: tipos[0] }).eq("id", anexo.id));
+  }
   if (error) return erro(500, "Não foi possível trocar o tipo.");
-  return NextResponse.json({ ok: true, tipo });
+  return NextResponse.json({ ok: true, tipo: tipos[0], tipos });
 }
 
 export async function DELETE(req: NextRequest, ctx: Ctx) {

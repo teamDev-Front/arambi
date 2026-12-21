@@ -6,7 +6,8 @@
 // link assinado de envio do Backblaze B2. O navegador manda o arquivo direto
 // para o B2 e depois chama POST /api/anexos/<id>/confirmar.
 //
-// POST { origem: "empresa"|"dl", lancamentoId, tipo, nome, mime, tamanho }
+// POST { origem: "empresa"|"dl", lancamentoId, tipos: [..], nome, mime, tamanho }
+//      (tipo solto ainda é aceito — app antigo, antes da 0078)
 //   → 200 { id, uploadUrl, mime }
 // Erros: 400 · 401 · 403 (sem edição no módulo) · 404 (lançamento) ·
 //        409 (limite por lançamento) · 503 (B2 não configurado) · 500
@@ -16,8 +17,8 @@ import { autorizarApi } from "@/lib/acessos/servidor";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { configB2, urlDeEnvio } from "@/lib/anexos/b2";
 import {
-  ANEXO_MAX_BYTES, ANEXO_MAX_POR_LANCAMENTO, EXT_POR_MIME, TIPOS_ANEXO,
-  limparNomeArquivo, slugNomeArquivo, type OrigemAnexo, type TipoAnexo,
+  ANEXO_MAX_BYTES, ANEXO_MAX_POR_LANCAMENTO, EXT_POR_MIME,
+  limparNomeArquivo, normalizarTipos, semColunaTipos, slugNomeArquivo, type OrigemAnexo,
 } from "@/lib/anexos/regras";
 import { MODULO_DA_ORIGEM, NAO_CONFIGURADO, TABELA_DA_ORIGEM, erro } from "@/lib/anexos/servidor";
 
@@ -25,6 +26,7 @@ interface Corpo {
   origem?: unknown;
   lancamentoId?: unknown;
   tipo?: unknown;
+  tipos?: unknown;
   nome?: unknown;
   mime?: unknown;
   tamanho?: unknown;
@@ -41,14 +43,14 @@ export async function POST(req: NextRequest) {
   const origem = corpo.origem === "empresa" || corpo.origem === "dl" ? (corpo.origem as OrigemAnexo) : null;
   const lancamentoId = typeof corpo.lancamentoId === "string" && /^[0-9a-f-]{36}$/i.test(corpo.lancamentoId)
     ? corpo.lancamentoId : null;
-  const tipo = TIPOS_ANEXO.some((t) => t.value === corpo.tipo) ? (corpo.tipo as TipoAnexo) : null;
+  const tipos = normalizarTipos(corpo.tipos ?? corpo.tipo);
   const nome = typeof corpo.nome === "string" ? limparNomeArquivo(corpo.nome) : "";
   const mime = typeof corpo.mime === "string" ? corpo.mime : "";
   const tamanho = corpo.tamanho;
 
   if (!origem) return erro(400, "origem inválida.");
   if (!lancamentoId) return erro(400, "lançamento inválido.");
-  if (!tipo) return erro(400, "Escolha o tipo do documento.");
+  if (!tipos) return erro(400, "Escolha o tipo do documento (um ou mais).");
   if (!nome) return erro(400, "Nome do arquivo obrigatório.");
   const ext = EXT_POR_MIME[mime];
   if (!ext) return erro(400, "Tipo de arquivo não permitido. Envie PDF, JPG, PNG, WEBP ou XML.");
@@ -80,18 +82,26 @@ export async function POST(req: NextRequest) {
 
   // O navegador só recebe o link de uploads/…; a chave final (anexos/…) é do servidor.
   const key = `uploads/${origem}/${lancamentoId}/${crypto.randomUUID()}-${slugNomeArquivo(nome)}.${ext}`;
-  const { data: novo, error: errIns } = await admin.from("anexos").insert({
+  const cadastro = {
     transacao_empresa_id: origem === "empresa" ? lancamentoId : null,
     transacao_socio_id: origem === "dl" ? lancamentoId : null,
-    tipo,
+    tipo: tipos[0],
+    tipos,
     nome_arquivo: nome,
     mime,
     tamanho,
     storage_key: key,
-    status: "pendente",
+    status: "pendente" as const,
     enviado_por: auth.user.id,
     enviado_por_nome: auth.acesso.nome ?? null,
-  }).select("id").single();
+  };
+  let { data: novo, error: errIns } = await admin.from("anexos").insert(cadastro).select("id").single();
+  if (semColunaTipos(errIns)) {
+    // Deploy antes da 0078: grava só o primeiro tipo, como antes.
+    const { tipos: _sem, ...antigo } = cadastro;
+    void _sem;
+    ({ data: novo, error: errIns } = await admin.from("anexos").insert(antigo).select("id").single());
+  }
   if (errIns || !novo) {
     console.error(`[anexos] falha ao cadastrar: ${errIns?.message}`);
     const semTabela = /relation .*anexos|does not exist|schema cache/i.test(errIns?.message ?? "");

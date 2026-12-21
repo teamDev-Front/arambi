@@ -93,7 +93,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     acao: "anexo_enviado",
     descricao: `Anexo enviado: ${anexo.nome_arquivo}`,
     usuario: auth.acesso,
-    metadados: { anexo_id: anexo.id, origem: origemDoAnexo(anexo), tipo: anexo.tipo, lancamento_id: anexo.transacao_empresa_id ?? anexo.transacao_socio_id },
+    metadados: { anexo_id: anexo.id, origem: origemDoAnexo(anexo), tipos: anexo.tipos ?? [anexo.tipo], lancamento_id: anexo.transacao_empresa_id ?? anexo.transacao_socio_id },
     req,
   });
   return NextResponse.json({ anexo: data });

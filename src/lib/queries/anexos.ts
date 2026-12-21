@@ -51,9 +51,10 @@ async function lerErro(res: Response, padrao: string): Promise<string> {
 export async function enviarAnexo(
   origem: OrigemAnexo,
   lancamentoId: string,
-  tipo: TipoAnexo,
+  tipos: TipoAnexo[],
   arquivo: File,
 ): Promise<AnexoRow> {
+  if (tipos.length === 0) throw new Error(`"${arquivo.name}": escolha o tipo do documento.`);
   const mime = mimeDoArquivo(arquivo.name, arquivo.type);
   if (!mime) throw new Error(`"${arquivo.name}": tipo não permitido. Envie PDF, JPG, PNG, WEBP ou XML.`);
   if (arquivo.size <= 0) throw new Error(`"${arquivo.name}" está vazio.`);
@@ -62,7 +63,7 @@ export async function enviarAnexo(
   const prep = await fetch("/api/anexos", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ origem, lancamentoId, tipo, nome: arquivo.name, mime, tamanho: arquivo.size }),
+    body: JSON.stringify({ origem, lancamentoId, tipos, nome: arquivo.name, mime, tamanho: arquivo.size }),
   });
   if (!prep.ok) throw new Error(await lerErro(prep, "Não foi possível preparar o envio."));
   const { id, uploadUrl } = (await prep.json()) as { id: string; uploadUrl: string };
@@ -86,11 +87,11 @@ export async function excluirAnexo(id: string): Promise<void> {
   if (!res.ok) throw new Error(await lerErro(res, "Não foi possível excluir o anexo."));
 }
 
-export async function trocarTipoAnexo(id: string, tipo: TipoAnexo): Promise<void> {
+export async function trocarTiposAnexo(id: string, tipos: TipoAnexo[]): Promise<void> {
   const res = await fetch(`/api/anexos/${id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ tipo }),
+    body: JSON.stringify({ tipos }),
   });
   if (!res.ok) throw new Error(await lerErro(res, "Não foi possível trocar o tipo."));
 }

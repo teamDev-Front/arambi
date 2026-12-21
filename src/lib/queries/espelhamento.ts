@@ -209,10 +209,9 @@ export async function executarEspelhamento(
     conta_bancaria_id: origem.conta_bancaria_id,
     status: opts.status,
     valor: origem.valor,
-    observacao:
-      `Espelhado do lançamento de ${origem.data.split("-").reverse().join("/")} ` +
-      `na virada de ${opts.anoOrigem} para ${opts.anoDestino}. Revise valor e vencimento.` +
-      (origem.observacao ? `\n\n${origem.observacao}` : ""),
+    // Observação em branco (Adri, 21-dez): ela escreve só o que é daquele
+    // lançamento (NF, repasse). A do ano anterior não vale para o novo.
+    observacao: null,
     origem_planilha: espelhoTag(opts.anoDestino, origem.id),
     created_by: null,
   }));
@@ -348,10 +347,9 @@ export async function executarEspelhamentoDl(
     data_vencimento: null,
     data_vencimento_despesa: vencimentoDestino,
     status: opts.status,
-    observacao:
-      `Espelhado do lançamento de ${origem.data.split("-").reverse().join("/")} ` +
-      `na virada de ${opts.anoOrigem} para ${opts.anoDestino}. Revise valor e vencimento.` +
-      (origem.observacao ? `\n\n${origem.observacao}` : ""),
+    // Observação em branco (Adri, 21-dez): ela escreve só o que é daquele
+    // lançamento (NF, repasse). A do ano anterior não vale para o novo.
+    observacao: null,
     origem_planilha: espelhoTag(opts.anoDestino, origem.id),
     created_by: null,
   }));

@@ -199,7 +199,7 @@ export async function deletarDetalhadoEmMassa(ids: string[]): Promise<number> {
 export async function atualizarDetalhadoEmMassa(
   ids: string[],
   // data = competência (YYYY-MM-01; mes_referencia deriva dela) — 30-out.
-  payload: { status?: StatusDL; data_vencimento?: string; data_vencimento_despesa?: string; data?: string },
+  payload: { status?: StatusDL; data_vencimento?: string; data_vencimento_despesa?: string; data?: string; valor?: number },
 ): Promise<number> {
   if (ids.length === 0) return 0;
   const supabase = createClient();
@@ -215,6 +215,34 @@ export async function atualizarDetalhadoEmMassa(
   });
   const n = partes.reduce((s, x) => s + x, 0);
   if (n === 0) throw new PermissionOrNotFoundError("atualizar lançamentos em massa");
+  return n;
+}
+
+/**
+ * Troca um texto por outro na descrição dos selecionados (Adri, 21-dez — igual ao
+ * Financeiro, ajuda depois do "Espelhar ano"). Cada linha recebe a própria
+ * descrição nova; devolve quantas mudaram. Quem chama guarda o antes (Desfazer).
+ */
+export async function substituirDescricaoDetalhadoEmMassa(
+  linhas: { id: string; descricao: string }[], de: string, para: string,
+): Promise<number> {
+  const alvos = linhas.filter((l) => de && (l.descricao ?? "").includes(de));
+  if (alvos.length === 0) return 0;
+  const supabase = createClient();
+  let n = 0;
+  for (let i = 0; i < alvos.length; i += 10) {
+    const partes = await Promise.all(alvos.slice(i, i + 10).map(async (l) => {
+      const { data, error } = await supabase
+        .from("transacoes_socio")
+        .update({ descricao: l.descricao.split(de).join(para).trim() || l.descricao })
+        .eq("id", l.id)
+        .select("id");
+      if (error) throw error;
+      return data?.length ?? 0;
+    }));
+    n += partes.reduce((s, x) => s + x, 0);
+  }
+  if (n === 0) throw new PermissionOrNotFoundError("alterar descrições em massa");
   return n;
 }
 

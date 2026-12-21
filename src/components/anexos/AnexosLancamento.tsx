@@ -2,27 +2,30 @@
 // Seção "Documentos" do formulário do lançamento (Financeiro e DL) — anexos de
 // NF, boleto, comprovante (migration 0075, pedido da Ana). O arquivo vai direto
 // para o Backblaze B2; nada aparece como enviado antes de o servidor confirmar.
+// Desde 21-dez (Adri, 0078) um arquivo pode ter vários tipos: ela junta NF +
+// boleto + termo de transferência no mesmo PDF.
 //
 // Lançamento já salvo: envia na hora. Lançamento novo: os arquivos ficam na fila
 // ("pendentes") e a tela os envia logo depois de salvar.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FileText, Image as ImageIcon, FileCode2, Paperclip, Trash2, Download, Loader2, Upload, X } from "lucide-react";
+import { FileText, Image as ImageIcon, FileCode2, Paperclip, Trash2, Download, Eye, Loader2, Upload, UploadCloud, X } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/ConfirmDialog";
 import { useToast } from "@/components/ui/Toast";
 import { formatDate } from "@/lib/utils/format";
 import {
-  enviarAnexo, excluirAnexo, listarAnexos, suportaAnexos, trocarTipoAnexo, urlAnexo,
+  enviarAnexo, excluirAnexo, listarAnexos, suportaAnexos, trocarTiposAnexo, urlAnexo,
 } from "@/lib/queries/anexos";
 import {
-  ACCEPT_ANEXO, ANEXO_MAX_BYTES, TIPOS_ANEXO, formatarTamanho, mimeDoArquivo,
+  ACCEPT_ANEXO, ANEXO_MAX_BYTES, formatarTamanho, mimeDoArquivo, rotuloTipos, tiposDoAnexo,
   type OrigemAnexo, type TipoAnexo,
 } from "@/lib/anexos/regras";
+import { EtiquetasTipos, SeletorTipos } from "@/components/anexos/TiposAnexo";
 import type { AnexoRow } from "@/types";
 
 export interface AnexoPendente {
   arquivo: File;
-  tipo: TipoAnexo;
+  tipos: TipoAnexo[];
 }
 
 interface Props {
@@ -35,6 +38,9 @@ interface Props {
   /** Avisa a tela que a quantidade mudou (clipe da tabela). */
   onMudou?: () => void;
 }
+
+/** Botão das etiquetas: clica e troca os tipos daquele arquivo. */
+const GATILHO_ETIQUETAS = "rounded-md p-0.5 -m-0.5 text-left hover:bg-stone-100 disabled:hover:bg-transparent";
 
 function Icone({ mime }: { mime: string }) {
   if (mime.startsWith("image/")) return <ImageIcon size={15} className="text-sky-600 shrink-0" />;
@@ -54,7 +60,9 @@ export function AnexosLancamento({ origem, lancamentoId, podeEditar, pendentes, 
   const toast = useToast();
   const [suporta, setSuporta] = useState<boolean | null>(null);
   const [anexos, setAnexos] = useState<AnexoRow[] | null>(null);
-  const [tipoNovo, setTipoNovo] = useState<TipoAnexo>("comprovante");
+  const [tiposNovo, setTiposNovo] = useState<TipoAnexo[]>([]);
+  // Clicou em Anexar (ou arrastou) sem escolher o tipo: abre o menu.
+  const [pedirTipo, setPedirTipo] = useState(0);
   const [enviando, setEnviando] = useState<string[]>([]);
   const [arrastando, setArrastando] = useState(false);
   const [excluir, setExcluir] = useState<AnexoRow | null>(null);
@@ -79,23 +87,33 @@ export function AnexosLancamento({ origem, lancamentoId, podeEditar, pendentes, 
     if (suporta && lancamentoId) carregar();
   }, [suporta, lancamentoId, carregar]);
 
+  /** Sem tipo escolhido, nada entra: avisa e abre o menu. */
+  function faltaTipo(): boolean {
+    if (tiposNovo.length > 0) return false;
+    toast.warning("Escolha o tipo do documento", "Marque em \u201cSelecionar tipo(s)\u201d o que tem no arquivo \u2014 pode ser mais de um.");
+    setPedirTipo((n) => n + 1);
+    return true;
+  }
+
   async function receber(lista: FileList | File[]) {
     const arquivos = Array.from(lista);
     if (arquivos.length === 0) return;
+    if (faltaTipo()) return;
+    const tipos = tiposNovo;
     const ruins = arquivos.map(problemaDoArquivo).filter((m): m is string => !!m);
     const bons = arquivos.filter((f) => !problemaDoArquivo(f));
     if (ruins.length) toast.error("Arquivo não aceito", ruins.join(" "));
     if (bons.length === 0) return;
 
     if (!lancamentoId) {
-      onPendentesChange?.([...(pendentes ?? []), ...bons.map((arquivo) => ({ arquivo, tipo: tipoNovo }))]);
+      onPendentesChange?.([...(pendentes ?? []), ...bons.map((arquivo) => ({ arquivo, tipos }))]);
       return;
     }
     setEnviando((e) => [...e, ...bons.map((f) => f.name)]);
     let ok = 0;
     for (const f of bons) {
       try {
-        await enviarAnexo(origem, lancamentoId, tipoNovo, f);
+        await enviarAnexo(origem, lancamentoId, tipos, f);
         ok++;
       } catch (e: unknown) {
         toast.error("Documento não enviado", (e as Error).message ?? String(e));
@@ -110,11 +128,17 @@ export function AnexosLancamento({ origem, lancamentoId, podeEditar, pendentes, 
     }
   }
 
-  async function mudarTipo(a: AnexoRow, tipo: TipoAnexo) {
+  async function mudarTipos(a: AnexoRow, tipos: TipoAnexo[]) {
+    if (tipos.length === 0) {
+      toast.warning("Deixe pelo menos um tipo", "Para tirar o último, marque antes o tipo certo.");
+      return;
+    }
+    const antes = anexos;
+    setAnexos((l) => (l ?? []).map((x) => (x.id === a.id ? { ...x, tipos, tipo: tipos[0] } : x)));
     try {
-      await trocarTipoAnexo(a.id, tipo);
-      setAnexos((l) => (l ?? []).map((x) => (x.id === a.id ? { ...x, tipo } : x)));
+      await trocarTiposAnexo(a.id, tipos);
     } catch (e: unknown) {
+      setAnexos(antes);
       toast.error("Não foi possível trocar o tipo", (e as Error).message ?? String(e));
     }
   }
@@ -150,12 +174,8 @@ export function AnexosLancamento({ origem, lancamentoId, podeEditar, pendentes, 
         </p>
         {podeEditar && (
           <div className="flex items-center gap-2">
-            <select value={tipoNovo} onChange={(e) => setTipoNovo(e.target.value as TipoAnexo)}
-              aria-label="Tipo do documento a anexar"
-              className="h-8 rounded-lg border border-stone-200 bg-white px-2 text-xs">
-              {TIPOS_ANEXO.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
-            </select>
-            <button type="button" onClick={() => inputRef.current?.click()}
+            <SeletorTipos value={tiposNovo} onChange={setTiposNovo} ariaLabel="Tipos do documento a anexar" abrirSinal={pedirTipo} />
+            <button type="button" onClick={() => { if (!faltaTipo()) inputRef.current?.click(); }}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2.5 text-xs font-medium text-stone-700 hover:bg-stone-50">
               <Upload size={13} /> Anexar
             </button>
@@ -170,12 +190,15 @@ export function AnexosLancamento({ origem, lancamentoId, podeEditar, pendentes, 
           onDragOver={(e) => { e.preventDefault(); setArrastando(true); }}
           onDragLeave={() => setArrastando(false)}
           onDrop={(e) => { e.preventDefault(); setArrastando(false); void receber(e.dataTransfer.files); }}
-          className={`rounded-lg border border-dashed px-3 py-2 text-center text-[11px] transition-colors ${
+          className={`flex items-center justify-center gap-2 rounded-lg border border-dashed px-3 py-2 text-center text-[11px] transition-colors ${
             arrastando ? "border-accent-400 bg-accent-50 text-accent-700" : "border-stone-200 text-stone-400"}`}
         >
-          Arraste os arquivos aqui (PDF, JPG, PNG, WEBP ou XML, até 10 MB) — entram como{" "}
-          <b>{TIPOS_ANEXO.find((t) => t.value === tipoNovo)?.label}</b>.
-          {!lancamentoId && " Eles são enviados quando você salvar o lançamento."}
+          <UploadCloud size={15} className="shrink-0" />
+          <span>
+            Arraste os arquivos aqui (PDF, JPG, PNG, WEBP ou XML, até 10 MB)
+            {tiposNovo.length > 0 ? <> — entram como <b>{rotuloTipos(tiposNovo)}</b>.</> : "."}
+            {!lancamentoId && " Eles são enviados quando você salvar o lançamento."}
+          </span>
         </div>
       )}
 
@@ -185,14 +208,16 @@ export function AnexosLancamento({ origem, lancamentoId, podeEditar, pendentes, 
           {fila.map((p, i) => (
             <li key={`${p.arquivo.name}-${i}`} className="flex items-center gap-2 py-1.5 text-xs">
               <Icone mime={mimeDoArquivo(p.arquivo.name, p.arquivo.type) ?? ""} />
-              <span className="truncate text-stone-700">{p.arquivo.name}</span>
-              <span className="text-stone-400 shrink-0">{formatarTamanho(p.arquivo.size)}</span>
-              <select value={p.tipo} aria-label="Tipo do documento"
-                onChange={(e) => onPendentesChange?.(fila.map((x, j) => (j === i ? { ...x, tipo: e.target.value as TipoAnexo } : x)))}
-                className="ml-auto h-7 rounded border border-stone-200 bg-white px-1.5 text-[11px]">
-                {TIPOS_ANEXO.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
-              </select>
-              <button type="button" title="Tirar da fila" onClick={() => onPendentesChange?.(fila.filter((_, j) => j !== i))}
+              <span className="min-w-0 truncate text-stone-700">{p.arquivo.name}</span>
+              <SeletorTipos value={p.tipos} ariaLabel={`Tipos de ${p.arquivo.name}`} classeGatilho={GATILHO_ETIQUETAS}
+                gatilho={<EtiquetasTipos tipos={p.tipos} />}
+                onChange={(tipos) => {
+                  if (tipos.length === 0) { toast.warning("Deixe pelo menos um tipo", "Para tirar o último, marque antes o tipo certo."); return; }
+                  onPendentesChange?.(fila.map((x, j) => (j === i ? { ...x, tipos } : x)));
+                }} />
+              <span className="ml-auto text-stone-400 shrink-0">{formatarTamanho(p.arquivo.size)}</span>
+              <button type="button" title="Tirar da fila" aria-label={`Tirar ${p.arquivo.name} da fila`}
+                onClick={() => onPendentesChange?.(fila.filter((_, j) => j !== i))}
                 className="p-1 text-stone-400 hover:text-red-600"><X size={13} /></button>
             </li>
           ))}
@@ -208,33 +233,36 @@ export function AnexosLancamento({ origem, lancamentoId, podeEditar, pendentes, 
       )}
       {lancamentoId && lista.length > 0 && (
         <ul className="divide-y divide-stone-100">
-          {lista.map((a) => (
-            <li key={a.id} className="flex items-center gap-2 py-1.5 text-xs">
-              <Icone mime={a.mime} />
-              <a href={urlAnexo(a.id)} target="_blank" rel="noopener noreferrer"
-                className="truncate text-stone-800 hover:underline" title="Abrir">{a.nome_arquivo}</a>
-              <span className="text-stone-400 shrink-0">{formatarTamanho(Number(a.tamanho))}</span>
-              <span className="text-stone-400 shrink-0 hidden sm:inline" title={a.enviado_por_nome ?? undefined}>
-                {formatDate(a.created_at.slice(0, 10))}
-              </span>
-              {podeEditar ? (
-                <select value={a.tipo} aria-label="Tipo do documento" onChange={(e) => void mudarTipo(a, e.target.value as TipoAnexo)}
-                  className="ml-auto h-7 rounded border border-stone-200 bg-white px-1.5 text-[11px]">
-                  {TIPOS_ANEXO.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
-                </select>
-              ) : (
-                <span className="ml-auto rounded bg-stone-100 px-1.5 py-0.5 text-[10px] text-stone-500">
-                  {TIPOS_ANEXO.find((t) => t.value === a.tipo)?.label}
-                </span>
-              )}
-              <a href={urlAnexo(a.id, true)} title="Baixar" className="p-1 text-stone-400 hover:text-stone-700"><Download size={13} /></a>
-              {podeEditar && (
-                <button type="button" title="Excluir" onClick={() => setExcluir(a)} className="p-1 text-stone-400 hover:text-red-600">
-                  <Trash2 size={13} />
-                </button>
-              )}
-            </li>
-          ))}
+          {lista.map((a) => {
+            const tipos = tiposDoAnexo(a);
+            return (
+              <li key={a.id} className="flex items-center gap-2 py-1.5 text-xs">
+                <Icone mime={a.mime} />
+                <a href={urlAnexo(a.id)} target="_blank" rel="noopener noreferrer"
+                  className="min-w-0 truncate text-stone-800 hover:underline"
+                  title={`Abrir · enviado em ${formatDate(a.created_at.slice(0, 10))}${a.enviado_por_nome ? ` por ${a.enviado_por_nome}` : ""}`}>
+                  {a.nome_arquivo}
+                </a>
+                {podeEditar ? (
+                  <SeletorTipos value={tipos} onChange={(t) => void mudarTipos(a, t)} ariaLabel={`Tipos de ${a.nome_arquivo}`}
+                    classeGatilho={GATILHO_ETIQUETAS} gatilho={<EtiquetasTipos tipos={tipos} />} />
+                ) : (
+                  <EtiquetasTipos tipos={tipos} />
+                )}
+                <span className="ml-auto text-stone-400 shrink-0">{formatarTamanho(Number(a.tamanho))}</span>
+                <a href={urlAnexo(a.id)} target="_blank" rel="noopener noreferrer" title="Abrir" aria-label={`Abrir ${a.nome_arquivo}`}
+                  className="p-1 text-stone-400 hover:text-stone-700"><Eye size={13} /></a>
+                <a href={urlAnexo(a.id, true)} title="Baixar" aria-label={`Baixar ${a.nome_arquivo}`}
+                  className="p-1 text-stone-400 hover:text-stone-700"><Download size={13} /></a>
+                {podeEditar && (
+                  <button type="button" title="Excluir" aria-label={`Excluir ${a.nome_arquivo}`} onClick={() => setExcluir(a)}
+                    className="p-1 text-stone-400 hover:text-red-600">
+                    <Trash2 size={13} />
+                  </button>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
       {enviando.length > 0 && (
