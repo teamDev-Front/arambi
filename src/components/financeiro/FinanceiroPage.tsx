@@ -495,7 +495,7 @@ export function FinanceiroPage() {
 
   // ---- status em massa dos selecionados (RF 23-jul) ----
   // "Alterar…" (Adri, 30-out): escolhe O QUE mudar e só então o valor.
-  const [bulkCampo, setBulkCampo] = useState<"" | "status" | "banco" | "vencimento" | "origem" | "descricao" | "valor">("");
+  const [bulkCampo, setBulkCampo] = useState<"" | "status" | "banco" | "vencimento" | "origem" | "descricao" | "valor" | "ref">("");
   // Trocar texto na descrição (docx 11.12, item 2.1 — depois do "Espelhar ano").
   const [bulkDe, setBulkDe] = useState("");
   const [bulkPara, setBulkPara] = useState("");
@@ -503,6 +503,7 @@ export function FinanceiroPage() {
   const [bulkBanco, setBulkBanco] = useState("");
   const [bulkVencimento, setBulkVencimento] = useState("");
   const [bulkValor, setBulkValor] = useState("");
+  const [bulkRef, setBulkRef] = useState("");
   const [bulkOrigem, setBulkOrigem] = useState(SEM_ORIGEM_ESCOLHIDA);
   const [bulkBusy, setBulkBusy] = useState(false);
   // ---- exclusão em massa dos selecionados (RF 24-jul) ----
@@ -1656,12 +1657,13 @@ export function FinanceiroPage() {
   // ---- banco / vencimento em massa (Adri, 30-out) ----
   async function aplicarCampoSelecionados(campo: CampoEmMassa) {
     if (!podeEditar || selectedIds.size === 0) return;
-    const valor = campo === "data" ? bulkVencimento : bulkBanco;
+    const valor = campo === "data" ? bulkVencimento : campo === "ref" ? bulkRef.trim() : bulkBanco;
     if (!valor) return;
     const ids = Array.from(selectedIds);
     const banco = bancos.find((x) => x.id === valor);
     const rotulo = campo === "data"
       ? `vencimento ${formatDate(valor)}`
+      : campo === "ref" ? `referência "${valor}"`
       : `banco ${banco?.apelido || banco?.nome || ""}`;
     setBulkBusy(true);
     try {
@@ -1682,14 +1684,14 @@ export function FinanceiroPage() {
         toast.info("Nada a alterar", msg);
       } else {
         const resumo = `${r.alterados} lançamento${r.alterados === 1 ? "" : "s"} com ${rotulo}.${extra}`;
-        toast.desfazer(campo === "data" ? "Vencimento aplicado" : "Banco aplicado", resumo, async () => {
+        toast.desfazer(campo === "data" ? "Vencimento aplicado" : campo === "ref" ? "Referência aplicada" : "Banco aplicado", resumo, async () => {
           await restaurarCampoEmMassa(campo, r.anteriores);
           await Promise.all([fetchData(), fetchSaldos(), fetchIndicadores()]);
           toast.info("Alteração revertida", "Os lançamentos voltaram ao valor anterior.");
         });
       }
       limparSelecao();
-      setBulkCampo(""); setBulkBanco(""); setBulkVencimento("");
+      setBulkCampo(""); setBulkBanco(""); setBulkVencimento(""); setBulkRef("");
       await Promise.all([fetchData(), fetchSaldos(), fetchIndicadores()]);
     } catch (e: unknown) {
       toast.error("Não foi possível aplicar a alteração", (e as Error).message ?? String(e));
@@ -1763,6 +1765,7 @@ export function FinanceiroPage() {
 
   const bulkPronto = (bulkCampo === "status" && !!bulkStatus)
     || (bulkCampo === "valor" && Math.abs(Number(bulkValor)) > 0)
+    || (bulkCampo === "ref" && !!bulkRef.trim())
     || (bulkCampo === "banco" && !!bulkBanco)
     || (bulkCampo === "vencimento" && !!bulkVencimento)
     || (bulkCampo === "origem" && bulkOrigem !== SEM_ORIGEM_ESCOLHIDA)
@@ -1772,6 +1775,7 @@ export function FinanceiroPage() {
     if (bulkCampo === "status") return aplicarStatusEmMassa();
     if (bulkCampo === "banco") return aplicarCampoSelecionados("conta_bancaria_id");
     if (bulkCampo === "vencimento") return aplicarCampoSelecionados("data");
+    if (bulkCampo === "ref") return aplicarCampoSelecionados("ref");
     if (bulkCampo === "origem") return aplicarOrigemEmMassa();
     if (bulkCampo === "descricao") return aplicarDescricaoEmMassa();
     if (bulkCampo === "valor") return aplicarValorSelecionados();
@@ -2405,7 +2409,20 @@ export function FinanceiroPage() {
                   {suportaOrigem && sicrediCorrente && <option value="origem">Origem do recurso</option>}
                   <option value="descricao">Descrição (trocar texto)</option>
                   <option value="valor">Valor</option>
+                  <option value="ref">Referência (NF / recibo)</option>
                 </select>
+                {bulkCampo === "ref" && (
+                  <input
+                    type="text"
+                    value={bulkRef}
+                    onChange={(e) => setBulkRef(e.target.value)}
+                    placeholder="Ex.: AGUARDANDO NF"
+                    maxLength={100}
+                    aria-label="Nova referência para os selecionados"
+                    className="h-7 w-40 rounded-lg border border-stone-200 px-2 text-xs bg-white"
+                    title="A mesma Referência (NF / recibo) em todos os selecionados; lançamentos automáticos ficam de fora."
+                  />
+                )}
                 {bulkCampo === "valor" && (
                   <input
                     type="number"

@@ -941,7 +941,8 @@ function tipoDaAutomatica(origem: string): string {
   return "resgate";
 }
 
-export type CampoEmMassa = "conta_bancaria_id" | "data";
+/** ref = Referência (NF / recibo) — Adri, 21-dez, para fechar o espelhamento. */
+export type CampoEmMassa = "conta_bancaria_id" | "data" | "ref";
 
 /**
  * A linha de saldo DV pode trocar de BANCO em lote: fn_dv_sync_linha só
