@@ -1,9 +1,27 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, Minus, Search } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Minus, Search } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 
 const anoDe = (m: string) => (/^\d{4}-\d{2}$/.test(m) ? m.slice(0, 4) : "");
+
+/**
+ * Anos recolhidos (Adri, 22-dez: "deixo agrupado o que não uso com tanta
+ * frequência e aberto o que preciso"). Fica guardado no navegador e vale para
+ * todas as telas. Sem escolha guardada, só o ano atual vem aberto.
+ */
+const CHAVE_RECOLHIDOS = "arambi:competencia:anos-recolhidos";
+function lerRecolhidos(anos: string[]): Set<string> {
+  try {
+    const salvo = window.localStorage.getItem(CHAVE_RECOLHIDOS);
+    if (salvo) return new Set(JSON.parse(salvo) as string[]);
+  } catch { /* sem localStorage: usa o padrão */ }
+  const atual = String(new Date().getFullYear());
+  return new Set(anos.filter((a) => a && a !== atual));
+}
+function gravarRecolhidos(anos: Set<string>) {
+  try { window.localStorage.setItem(CHAVE_RECOLHIDOS, JSON.stringify([...anos])); } catch { /* ignora */ }
+}
 
 /** "2026" quando a seleção é exatamente o ano inteiro (todos os meses dele na lista). */
 function anoCompleto(sel: string[], lista: string[]): string | null {
@@ -49,7 +67,8 @@ interface CompetenciaMultiSelectProps {
  *     competência só funcionava com a opção "Todas".
  *
  * Ano inteiro (21-out-2026): os meses vêm agrupados por ano, e o cabeçalho de
- * cada ano marca/desmarca todos os meses dele de uma vez.
+ * cada ano marca/desmarca todos os meses dele de uma vez. Desde 22-dez cada ano
+ * recolhe e abre pela setinha (escolha guardada no navegador, vale em todas as telas).
  */
 export function CompetenciaMultiSelect({
   options,
@@ -63,6 +82,7 @@ export function CompetenciaMultiSelect({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [draft, setDraft] = useState<string[]>(value);
+  const [recolhidos, setRecolhidos] = useState<Set<string>>(new Set());
   const ref = useRef<HTMLDivElement>(null);
 
   // Abrir sempre parte do que está aplicado hoje.
@@ -70,6 +90,7 @@ export function CompetenciaMultiSelect({
     if (disabled) return;
     setDraft(value);
     setQuery("");
+    setRecolhidos(lerRecolhidos(Array.from(new Set([...value, ...options].map(anoDe)))));
     setOpen(true);
   }
 
@@ -129,6 +150,15 @@ export function CompetenciaMultiSelect({
         ? prev.filter((m) => !meses.includes(m))
         : Array.from(new Set([...prev, ...meses])),
     );
+  }
+
+  function alternarAno(ano: string) {
+    setRecolhidos((prev) => {
+      const prox = new Set(prev);
+      if (prox.has(ano)) prox.delete(ano); else prox.add(ano);
+      gravarRecolhidos(prox);
+      return prox;
+    });
   }
 
   function aplicar() {
@@ -206,13 +236,27 @@ export function CompetenciaMultiSelect({
             {grupos.map(({ ano, meses }) => {
               const marcados = meses.filter((m) => draftSet.has(m)).length;
               const anoTodo = marcados === meses.length;
+              // Buscando, mostra tudo o que a busca achou.
+              const recolhido = !!ano && !q && recolhidos.has(ano);
               return (
                 <div key={ano || "outras"}>
                   {ano && (
+                    <div className="flex items-center bg-stone-50 hover:bg-stone-100">
+                    <button
+                      type="button"
+                      onClick={() => alternarAno(ano)}
+                      disabled={!!q}
+                      aria-expanded={!recolhido}
+                      aria-label={`${recolhido ? "Abrir" : "Recolher"} ${ano}`}
+                      title={recolhido ? `Mostrar os meses de ${ano}` : `Recolher os meses de ${ano}`}
+                      className="pl-2 pr-0.5 py-1.5 text-stone-400 hover:text-stone-700 disabled:opacity-40"
+                    >
+                      {recolhido ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
+                    </button>
                     <button
                       type="button"
                       onClick={() => toggleAno(meses)}
-                      className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs bg-stone-50 hover:bg-stone-100"
+                      className="flex-1 flex items-center gap-2 pl-1 pr-3 py-1.5 text-left text-xs"
                       title={`Marca ou desmarca todos os meses de ${ano}${q ? " mostrados pela busca" : ""}`}
                     >
                       <span
@@ -225,9 +269,13 @@ export function CompetenciaMultiSelect({
                       </span>
                       <span className="font-semibold text-stone-700 tabular-nums">{ano}</span>
                       <span className="text-stone-400">ano inteiro</span>
+                      {recolhido && marcados > 0 && !anoTodo && (
+                        <span className="ml-auto text-[10px] text-stone-400 tabular-nums">{marcados} de {meses.length}</span>
+                      )}
                     </button>
+                    </div>
                   )}
-                  {meses.map((m) => {
+                  {!recolhido && meses.map((m) => {
                     const sel = draftSet.has(m);
                     return (
                       <button
